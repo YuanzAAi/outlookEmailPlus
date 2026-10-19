@@ -2,13 +2,6 @@
 
 const t = window.translateAppText || ((text) => text);
 
-// ===== 新手指引配置 =====
-// 教程链接列表 — 在此维护外部教程链接，HTML 中 guide-links 区域会自动渲染
-const GUIDE_TUTORIAL_LINKS = [
-    // { title: '标题', url: 'https://example.com/tutorial' },
-    // 在此添加教程链接...
-];
-
 const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
 const SCOPE_PRESETS = {
     graph: ['offline_access', 'https://graph.microsoft.com/.default'],
@@ -484,16 +477,4 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 自动渲染教程链接到 guide-links 区域
-    const guideLinksContainer = document.querySelector('.guide-links');
-    if (guideLinksContainer && GUIDE_TUTORIAL_LINKS.length > 0) {
-        GUIDE_TUTORIAL_LINKS.forEach((link) => {
-            const a = document.createElement('a');
-            a.href = link.url;
-            a.target = '_blank';
-            a.rel = 'noopener';
-            a.textContent = link.title;
-            guideLinksContainer.appendChild(a);
-        });
-    }
 });

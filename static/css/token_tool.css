@@ -337,27 +337,6 @@
     font-size: 0.82rem;
 }
 
-.guide-links {
-    margin-top: 8px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border-light);
-    font-size: 0.84rem;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-}
-
-.guide-links a {
-    color: var(--clr-primary);
-}
-
-.guide-links a + a::before {
-    content: "|";
-    color: var(--text-muted);
-    margin-right: 8px;
-}
-
 @media (max-width: 720px) {
     .token-tool-shell {
         width: calc(100vw - 20px);

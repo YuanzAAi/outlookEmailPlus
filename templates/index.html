@@ -369,6 +369,9 @@
                                 <button class="btn btn-sm btn-primary temp-email-create-action" onclick="generateTempEmail()">+ 创建</button>
                             </div>
                         </div>
+                        <div class="column-search">
+                            <input type="search" id="tempEmailSearchInput" placeholder="搜索邮箱地址…" aria-label="搜索邮箱地址" autocomplete="off" oninput="filterTempEmails(this.value)">
+                        </div>
                         <div style="padding:12px;border-bottom:1px solid var(--border-light);display:flex;flex-direction:column;gap:8px;">
                             <select class="form-input" id="tempEmailProviderSelect" onchange="onTempEmailProviderChange(this.value)" title="选择创建邮箱的 Provider">
                                 <option value="legacy_bridge">🔧 GPTMail (Legacy Bridge)</option>

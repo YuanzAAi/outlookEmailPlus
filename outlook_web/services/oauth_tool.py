@@ -226,14 +226,14 @@ def _scope_resource(scope: str) -> Optional[str]:
 # PRD §2.7: 常见错误中文引导映射 — 将 Microsoft OAuth 错误码转为用户可操作的排查建议
 # 键名匹配 error_description 中的子串 (不区分大小写)
 ERROR_GUIDANCE_MAP = {
-    "unauthorized_client": "请到 Azure 门户确认应用注册已支持个人 Microsoft 账号（Supported account types 必须包含 Personal Microsoft accounts / consumers），并在『身份验证 → 高级设置』中开启『允许公共客户端流』",
-    "invalid_grant": "授权码已过期或已使用，请重新点击『登录 Microsoft』",
-    "invalid_scope": "请到 Azure 门户 → API 权限 → 添加对应的 Microsoft Graph 委托权限",
-    "redirect_uri_mismatch": "回调地址不匹配，请确认 Azure 门户中注册的重定向 URI 与当前填写的一致",
+    "unauthorized_client": "请在 Microsoft Entra 管理中心确认账户类型包含个人 Microsoft 帐户，并在『Authentication (Preview)／身份验证 → 设置』中启用『允许公共客户端流』",
+    "invalid_grant": "授权码已过期或已使用，请重新获取授权链接并完成授权",
+    "invalid_scope": "请到 Microsoft Entra 管理中心 → 应用注册 → API 权限，添加对应的 Microsoft Graph 委托权限",
+    "redirect_uri_mismatch": "回调地址不匹配，请确认 Microsoft Entra 应用中注册的重定向 URI 与工具中的 Redirect URI 一致",
     "interaction_required": "请勾选『强制 Consent』后重新授权",
     "consent_required": "此权限需要组织管理员同意，请联系 IT 管理员或切换为个人账号",
-    "invalid_client": "Azure 仍将当前应用视为需要 client_secret 的机密客户端；请确认已开启『允许公共客户端流』，若仍报错请改用 Mobile and desktop applications 平台的 public redirect URI（如 http://localhost）并走手动粘贴回调 URL",
-    "access_denied": "用户拒绝了授权请求，请重新点击『登录 Microsoft』",
+    "invalid_client": "若提示需要 client_secret，请在 Microsoft Entra 应用的『Authentication (Preview)／身份验证』中，将当前回调 URI 从 Web 平台移除并添加到『移动和桌面应用程序』，再启用『允许公共客户端流』并保存。工具中的 Redirect URI 必须与该平台中的地址一致；完成后重新获取授权链接，不要复用旧授权码",
+    "access_denied": "用户拒绝了授权请求，请重新获取授权链接并完成授权",
 }
 
 
@@ -243,7 +243,7 @@ def map_error_guidance(error_detail: str) -> str:
     for key, guidance in ERROR_GUIDANCE_MAP.items():
         if key in detail_lower:
             return guidance
-    return "请检查配置后重试，如持续失败请参考 Azure 注册指引"
+    return "请检查配置后重试，如持续失败请参考 Microsoft Entra 应用注册指引"
 
 
 def decode_jwt_payload(token: str) -> Optional[dict]:

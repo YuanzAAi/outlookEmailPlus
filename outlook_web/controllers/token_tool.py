@@ -52,10 +52,10 @@ def _compatibility_mode_error(client_secret: str, tenant: str) -> str | None:
 
 
 def _save_validation_guidance(error_msg: str) -> str | None:
-    """针对特定 Azure 错误码返回修复指引 (AADSTS9002331 — 仅个人账号与 /common 冲突)"""
+    """针对特定 Microsoft Entra 错误码返回修复指引 (AADSTS9002331 — 仅个人账号与 /common 冲突)"""
     detail = (error_msg or "").lower()
     if "aadsts9002331" in detail or "/consumers endpoint" in detail:
-        return "当前 Azure 应用被配置为仅 Personal Microsoft accounts，这会与系统现有的 /common 验证与运行模型冲突。请将 Supported account types 改为“Accounts in any identity provider or organizational directory and personal Microsoft accounts”。"
+        return "当前 Microsoft Entra 应用仅支持个人 Microsoft 帐户，与系统现有的 /common 验证不兼容。请将受支持的账户类型改为『任何组织目录中的帐户（任何 Microsoft Entra ID 租户）和个人 Microsoft 帐户』。"
     return None
 
 

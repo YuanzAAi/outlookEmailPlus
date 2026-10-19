@@ -3,6 +3,7 @@
         let tempEmailOptionsCache = new Map();
         let tempEmailOptionsState = new Map();
         let tempEmailOptionsRequestSeq = 0;
+        let tempEmailSearchQuery = '';
 
         // BUG-05: 快速切换临时邮箱/从普通邮箱切换到临时邮箱时，旧请求与轮询可能污染当前 UI。
         // - tempEmailMessagesRequestSeq / tempEmailDetailRequestSeq 用于丢弃过期请求的响应（stale guard）。
@@ -314,28 +315,40 @@
             }
         }
 
+        function filterTempEmails(query) {
+            tempEmailSearchQuery = String(query || '').trim().toLowerCase();
+            renderTempEmailList(accountsCache['temp'] || []);
+        }
+
         // 渲染临时邮箱列表
         function renderTempEmailList(emails) {
             const container = document.getElementById('accountList');
             const pageContainer = document.getElementById('tempEmailContainer');
             const eduMode = isEduMailProvider();
-            const visibleEmails = (Array.isArray(emails) ? emails : []).filter(email => (
+            const providerEmails = (Array.isArray(emails) ? emails : []).filter(email => (
                 eduMode ? email?.edu_mail === true : email?.edu_mail !== true
+            ));
+            const visibleEmails = providerEmails.filter(email => (
+                !tempEmailSearchQuery || [email.email, email.backing_email].some(address => (
+                    String(address || '').toLowerCase().includes(tempEmailSearchQuery)
+                ))
             ));
 
             if (visibleEmails.length === 0) {
-                const emptyText = eduMode ? '暂无教育邮箱' : '暂无临时邮箱';
+                const noSearchResults = Boolean(tempEmailSearchQuery && providerEmails.length);
+                const canCreate = !eduMode && !noSearchResults;
+                const emptyText = noSearchResults ? '未找到匹配的邮箱' : eduMode ? '暂无教育邮箱' : '暂无临时邮箱';
                 const emptyAccountHTML = `
                     <div class="empty-state">
                         <span class="empty-icon">${eduMode ? '🎓' : '⚡'}</span>
-                        <p>${translateAppTextLocal(emptyText)}${eduMode ? '' : `<br>${translateAppTextLocal('点击按钮生成')}`}</p>
+                        <p>${translateAppTextLocal(emptyText)}${canCreate ? `<br>${translateAppTextLocal('点击按钮生成')}` : ''}</p>
                     </div>
                 `;
                 const emptyPageHTML = `
                     <div class="empty-state">
                         <span class="empty-icon">📭</span>
                         <p>${translateAppTextLocal(emptyText)}</p>
-                        ${eduMode ? '' : `<button class="btn btn-primary temp-email-create-action" onclick="generateTempEmail()">${translateAppTextLocal('创建第一个临时邮箱')}</button>`}
+                        ${canCreate ? `<button class="btn btn-primary temp-email-create-action" onclick="generateTempEmail()">${translateAppTextLocal('创建第一个临时邮箱')}</button>` : ''}
                     </div>
                 `;
                 if (container) container.innerHTML = emptyAccountHTML;

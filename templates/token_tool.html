@@ -20,9 +20,9 @@
         </header>
 
         <details id="guide-card" class="token-card token-details" open>
-            <summary class="token-card-title">📘 Azure 应用注册快速指引</summary>
+            <summary class="token-card-title">📘 Microsoft Entra 应用注册快速指引</summary>
             <div class="guide-body">
-                <p class="token-field-hint" style="margin-bottom:12px;">如果你是第一次使用，请先在 Azure 门户注册一个应用，获取 Client ID 后再填写下方配置。</p>
+                <p class="token-field-hint" style="margin-bottom:12px;">先在 Microsoft Entra 管理中心注册公共客户端应用，再用下方工具获取 Token。无需创建 Client Secret。</p>
 
                 <div class="guide-step">
                     <div class="guide-step-num">①</div>
@@ -30,12 +30,12 @@
                         <strong>注册应用</strong>
                         <p>
                             进入
-                            <a href="https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noopener">Azure 门户 → 应用注册</a>，点击「新注册」。
+                            <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps" target="_blank" rel="noopener">Microsoft Entra 管理中心 → 应用注册</a>，点击「新注册」。
                         </p>
                         <ul>
                             <li>名称：自定义（如 "OutlookEmailPlus"）</li>
-                            <li>受支持的账户类型：选择「<strong>Accounts in any organizational directory and personal Microsoft accounts</strong>」（任意目录 + 个人账号）</li>
-                            <li>⚠️ 不要选「仅个人 Microsoft accounts」，否则会触发 AADSTS9002331 错误</li>
+                            <li>受支持的账户类型：选择「<strong>任何组织目录中的帐户（任何 Microsoft Entra ID 租户）和个人 Microsoft 帐户</strong>」</li>
+                            <li>「重定向 URI（可选）」先留空，点击「注册」，再按下一步配置平台。</li>
                         </ul>
                     </div>
                 </div>
@@ -43,9 +43,13 @@
                 <div class="guide-step">
                     <div class="guide-step-num">②</div>
                     <div class="guide-step-content">
-                        <strong>开启公共客户端流</strong>
-                        <p>进入应用 →「身份验证」→ 页面底部「高级设置」→ 将「允许公共客户端流」设为「是」。</p>
-                        <p class="token-field-hint" style="margin-top:4px;">⚠️ 这一步最容易遗漏！缺失会导致 <code>unauthorized_client</code> 错误。</p>
+                        <strong>添加移动和桌面平台</strong>
+                        <p>进入应用 →「Authentication (Preview)／身份验证」→「添加平台」→ 选择「移动和桌面应用程序（Mobile and desktop applications）」。</p>
+                        <ul>
+                            <li>本地部署：在自定义重定向 URI 中填入 <code>http://localhost:5001/token-tool/callback</code>（端口按实际部署调整）。</li>
+                            <li>远程部署：可勾选 <code>http://localhost</code>，并将相同地址填入下方 Redirect URI；授权后即使回调页面无法打开，也可复制地址栏中的完整 URL。</li>
+                        </ul>
+                        <p class="token-field-hint">如果同一回调地址已添加到 Web 平台，先移除该 URI，再添加到移动和桌面平台。Web 回调会要求 client_secret，仅开启公共客户端流并不能改变它的平台类型。</p>
                     </div>
                 </div>
 
@@ -66,28 +70,20 @@
                 <div class="guide-step">
                     <div class="guide-step-num">④</div>
                     <div class="guide-step-content">
-                        <strong>配置重定向 URI</strong>
-                        <p>在「身份验证」页面添加一个「Web」平台的重定向 URI，填入本工具页面的回调地址。</p>
-                        <ul>
-                            <li>本地部署：<code>http://localhost:5001/token-tool/callback</code>（端口号根据实际调整）</li>
-                            <li>Docker/远程部署：可填 <code>http://localhost</code>，授权后手动复制地址栏 URL 粘贴回本工具</li>
-                        </ul>
+                        <strong>开启公共客户端流并保存</strong>
+                        <p>在「Authentication (Preview)／身份验证」打开「设置」，将「允许公共客户端流（Allow public client flows）」从「已禁用」切换为启用，然后保存。</p>
                     </div>
                 </div>
 
                 <div class="guide-step">
                     <div class="guide-step-num">⑤</div>
                     <div class="guide-step-content">
-                        <strong>获取 Client ID</strong>
-                        <p>回到应用「概述」页面，复制「应用程序(客户端) ID」，粘贴到下方 OAuth 配置的 Client ID 输入框中。</p>
+                        <strong>获取 Client ID 并授权</strong>
+                        <p>回到「概述」，复制「应用程序(客户端) ID」到下方 Client ID，确认 Redirect URI 与移动和桌面平台中的地址一致，选择「Graph 邮件」预设并获取授权链接。</p>
+                        <p>登录 Microsoft 并同意授权后，将完整回调 URL 粘贴到「③ 换取 Token」。成功后可复制结果或「写入到账号」。修改平台或回调地址后，请重新获取授权链接，不要复用旧授权码。</p>
                     </div>
                 </div>
 
-                <div class="guide-links">
-                    <span>📖 详细教程：</span>
-                    <!-- 教程链接占位区 — 在此添加教程链接，格式：<a href="URL" target="_blank" rel="noopener">标题</a> -->
-                    <a href="https://real-caption-6d1.notion.site/OutlooKMailplus-token-344463aed7e680099380dc324ecdf1c9?source=copy_link" target="_blank" rel="noopener">OutlookMailPlus Token 教程</a>
-                </div>
             </div>
         </details>
 
@@ -98,11 +94,11 @@
             <div class="token-form-grid">
                 <label class="token-field">
                     <span>Client ID</span>
-                    <input id="clientId" type="text" class="form-input" placeholder="请输入 Azure 应用 Client ID">
+                    <input id="clientId" type="text" class="form-input" placeholder="请输入 Microsoft Entra 应用 Client ID">
                 </label>
                 <label class="token-field">
                     <span>Redirect URI</span>
-                    <input id="redirectUri" type="text" class="form-input" placeholder="https://example.com/token-tool/callback">
+                    <input id="redirectUri" type="text" class="form-input" placeholder="http://localhost:5001/token-tool/callback">
                 </label>
                 <div class="token-field token-field-full">
                     <span>Scope</span>
@@ -151,7 +147,7 @@
             <div class="token-details-body">
                 <label class="token-field token-field-full">
                     <span>回调 URL</span>
-                    <textarea id="callbackUrl" class="form-input token-textarea" placeholder="粘贴完整回调地址，例如 http://localhost:5000/token-tool/callback?code=...&state=..."></textarea>
+                    <textarea id="callbackUrl" class="form-input token-textarea" placeholder="粘贴完整回调地址，例如 http://localhost:5001/token-tool/callback?code=...&state=..."></textarea>
                 </label>
                 <div class="token-button-row">
                     <button type="button" class="btn-inline primary" onclick="exchangeToken()">换取 Token</button>
