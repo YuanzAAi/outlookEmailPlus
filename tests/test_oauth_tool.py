@@ -290,7 +290,8 @@ class OAuthToolErrorGuidanceTests(OAuthToolTestBase):
 
         guidance = map_error_guidance("unauthorized_client")
         self.assertIsInstance(guidance, str)
-        self.assertIn("个人 Microsoft 账号", guidance)
+        self.assertIn("Microsoft Entra", guidance)
+        self.assertIn("个人 Microsoft", guidance)
         self.assertIn("公共客户端流", guidance)
 
     def test_map_invalid_client(self):
@@ -300,7 +301,10 @@ class OAuthToolErrorGuidanceTests(OAuthToolTestBase):
         self.assertIsInstance(guidance, str)
         self.assertIn("client_secret", guidance)
         self.assertIn("公共客户端流", guidance)
-        self.assertIn("http://localhost", guidance)
+        self.assertIn("Web", guidance)
+        self.assertIn("移动和桌面应用程序", guidance)
+        self.assertIn("Redirect URI", guidance)
+        self.assertIn("重新获取授权链接", guidance)
 
     def test_map_invalid_grant(self):
         from outlook_web.services.oauth_tool import map_error_guidance
@@ -966,10 +970,10 @@ class OAuthToolApiSaveTests(OAuthToolTestBase):
             self.assertEqual(resp.status_code, 400)
             body = resp.get_json()
             self.assertIn("Token 验证失败", body.get("message", ""))
-            self.assertIn(
-                "Accounts in any identity provider",
-                body.get("error", {}).get("details", ""),
-            )
+            guidance = body.get("error", {}).get("details", "")
+            self.assertIn("/common", guidance)
+            self.assertIn("任何 Microsoft Entra ID 租户", guidance)
+            self.assertIn("个人 Microsoft", guidance)
 
     @patch("outlook_web.services.graph.test_refresh_token_with_rotation")
     def test_save_rejects_non_consumers_tenant(self, mock_test_rt):
@@ -1089,6 +1093,11 @@ class OAuthToolApiBlueprintTests(OAuthToolTestBase):
             self.assertEqual(resp.status_code, 200)
             html = resp.get_data(as_text=True)
             self.assertIn("OAuth Token 工具", html)
+            self.assertIn("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps", html)
+            self.assertIn("Mobile and desktop applications", html)
+            self.assertIn("Allow public client flows", html)
+            self.assertNotIn("https://portal.azure.com", html)
+            self.assertNotIn("real-caption-6d1.notion.site", html)
 
     @patch("outlook_web.config.get_oauth_tool_enabled", return_value=False)
     def test_token_tool_disabled_returns_404(self, _mock_enabled):
