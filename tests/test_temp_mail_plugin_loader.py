@@ -155,7 +155,7 @@ class TestPluginLoader(unittest.TestCase):
         self.assertIn("SyntaxError", failed[0]["error"])
         # 内置 provider 仍在
         self.assertIn("cloudflare_temp_mail", self._registry)
-        self.assertIn("custom_domain_temp_mail", self._registry)
+        self.assertNotIn("custom_domain_temp_mail", self._registry)
 
     # C-LOAD-04
     def test_load_plugins_import_error(self):
@@ -227,7 +227,7 @@ class TestPluginLoader(unittest.TestCase):
 
         result = reload_plugins()
         self.assertIn("cloudflare_temp_mail", self._registry)
-        self.assertIn("custom_domain_temp_mail", self._registry)
+        self.assertNotIn("custom_domain_temp_mail", self._registry)
 
     # C-REL-02
     def test_reload_clears_third_party_before_scan(self):

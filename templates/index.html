@@ -374,7 +374,6 @@
                         </div>
                         <div style="padding:12px;border-bottom:1px solid var(--border-light);display:flex;flex-direction:column;gap:8px;">
                             <select class="form-input" id="tempEmailProviderSelect" onchange="onTempEmailProviderChange(this.value)" title="选择创建邮箱的 Provider">
-                                <option value="legacy_bridge">🔧 GPTMail (Legacy Bridge)</option>
                                 <option value="cloudflare_temp_mail">☁ Cloudflare Temp Mail</option>
                                 <option value="edumail">🎓 Edu Mail</option>
                             </select>
@@ -525,14 +524,7 @@
                                     <label class="form-label">全局临时邮箱 Provider</label>
                                     <div class="provider-radio-group">
                                         <label class="provider-radio">
-                                            <input type="radio" name="tempMailProvider" value="legacy_bridge" onchange="onTempMailProviderChange('legacy_bridge')">
-                                            <span class="provider-radio-label">
-                                                <span class="provider-name">🔧 GPTMail (Legacy Bridge)</span>
-                                                <span class="provider-desc">自建域名临时邮箱服务</span>
-                                            </span>
-                                        </label>
-                                        <label class="provider-radio">
-                                            <input type="radio" name="tempMailProvider" value="cloudflare_temp_mail" onchange="onTempMailProviderChange('cloudflare_temp_mail')">
+                                            <input type="radio" name="tempMailProvider" value="cloudflare_temp_mail" checked onchange="onTempMailProviderChange('cloudflare_temp_mail')">
                                             <span class="provider-radio-label">
                                                 <span class="provider-name">☁ Cloudflare Temp Mail</span>
                                                 <span class="provider-desc">CF Worker 部署的临时邮箱</span>
@@ -543,52 +535,13 @@
                             </div>
                         </div>
 
-                        <!-- GPTMail 配置面板 -->
-                        <div class="card" id="gptmailConfigPanel">
-                            <div class="card-header">
-                                <div class="card-title">🔧 GPTMail 配置</div>
-                            </div>
-                            <div class="card-body" style="padding: 1.5rem;">
-                                <div class="form-group">
-                                    <label class="form-label">临时邮箱 API Base URL</label>
-                                    <input type="text" class="form-input" id="settingsTempMailApiBaseUrl" placeholder="https://mail.example.com">
-                                    <div class="form-hint">上游临时邮箱服务地址，留空则使用默认配置。</div>
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label">临时邮箱 API Key</label>
-                                    <input type="text" class="form-input" id="settingsTempMailApiKey" placeholder="输入临时邮箱 API Key">
-                                    <div class="form-hint">用于临时邮箱能力。旧版临时邮箱 API Key 字段仅保留兼容读取与迁移，不再作为正式配置字段。</div>
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label">可用域名（JSON）</label>
-                                    <textarea class="form-input" id="settingsTempMailDomains" rows="4" placeholder='[
-  {"name": "mail.example.com", "enabled": true},
-  {"name": "temp.example.net", "enabled": true}
-]' style="font-family: monospace; font-size: 0.84rem;"></textarea>
-                                    <div class="form-hint">支持字符串数组或 `{name, enabled}` 对象数组。</div>
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label">默认域名</label>
-                                    <input type="text" class="form-input" id="settingsTempMailDefaultDomain" placeholder="mail.example.com">
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label">前缀规则（JSON）</label>
-                                    <textarea class="form-input" id="settingsTempMailPrefixRules" rows="4" placeholder='{
-  "min_length": 1,
-  "max_length": 32,
-  "pattern": "^[a-z0-9][a-z0-9._-]*$"
-}' style="font-family: monospace; font-size: 0.84rem;"></textarea>
-                                </div>
-                            </div>
-                        </div>
-
                         <!-- CF Worker 配置面板 -->
-                        <div class="card" id="cfWorkerConfigPanel" style="display: none;">
+                        <div class="card" id="cfWorkerConfigPanel">
                             <div class="card-header">
                                 <div class="card-title">☁ Cloudflare Temp Email Worker 配置</div>
                             </div>
                             <div class="card-body" style="padding: 1.5rem;">
-                                <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 1rem;">与 GPTMail 完全独立的配置。部署 dreamhunter2333/cloudflare_temp_email 后填写。</p>
+                                <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 1rem;">部署 dreamhunter2333/cloudflare_temp_email 后填写。</p>
                                 <div class="form-group">
                                     <label class="form-label">CF Worker 部署地址</label>
                                     <input type="text" class="form-input" id="settingsCfWorkerBaseUrl" placeholder="https://mail.yourname.workers.dev">

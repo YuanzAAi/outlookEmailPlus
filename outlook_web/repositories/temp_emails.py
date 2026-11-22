@@ -22,9 +22,7 @@ TEMP_MAIL_KIND = "temp"
 TEMP_MAIL_READ_CAPABILITY = "temp_provider"
 DEFAULT_TEMP_MAIL_SOURCE = "custom_domain_temp_mail"
 ACCOUNT_BACKED_TEMP_MAIL_SOURCE = "cloudflare_account_temp_mail"
-LEGACY_TEMP_MAIL_SOURCE = "legacy_gptmail"
-DEFAULT_TEMP_MAIL_PROVIDER_NAME = "custom_domain_temp_mail"
-LEGACY_TEMP_MAIL_PROVIDER_NAME = "legacy_bridge"
+DEFAULT_TEMP_MAIL_PROVIDER_NAME = "cloudflare_temp_mail"
 
 DEFAULT_PROVIDER_CAPABILITIES = {
     "create_mailbox": True,
@@ -88,9 +86,6 @@ def _choose_richer_temp_email_payload(existing_payload: Any, incoming_payload: A
 
 
 def _default_provider_name_for_source(source: str | None) -> str:
-    normalized_source = str(source or "").strip().lower()
-    if normalized_source == LEGACY_TEMP_MAIL_SOURCE:
-        return LEGACY_TEMP_MAIL_PROVIDER_NAME
     return DEFAULT_TEMP_MAIL_PROVIDER_NAME
 
 
@@ -113,9 +108,6 @@ def deserialize_temp_email_meta(raw_meta: Any, *, source: str | None = None) -> 
     provider_debug = meta.get("provider_debug")
     if not isinstance(provider_debug, dict):
         provider_debug = {}
-
-    if str(source or "").strip().lower() == LEGACY_TEMP_MAIL_SOURCE and not provider_debug.get("bridge"):
-        provider_debug["bridge"] = "gptmail"
 
     provider_labels = meta.get("provider_labels")
     if not isinstance(provider_labels, list):
@@ -226,11 +218,7 @@ def build_temp_mailbox_public_dto(record: Dict[str, Any]) -> Dict[str, Any]:
     stored_record = descriptor.get("record") or {}
     provider_name = descriptor["provider_name"]
     provider_capabilities = dict((descriptor.get("meta") or {}).get("provider_capabilities") or {})
-    compatibility_mode = (
-        "legacy"
-        if descriptor["source"] == LEGACY_TEMP_MAIL_SOURCE or provider_name == LEGACY_TEMP_MAIL_PROVIDER_NAME
-        else "native"
-    )
+    compatibility_mode = "native"
     return {
         "email": descriptor["email"],
         "prefix": descriptor["prefix"],

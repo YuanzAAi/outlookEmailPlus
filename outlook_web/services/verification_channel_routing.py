@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-import re
 from typing import Any, Dict, List, Optional
 
 from outlook_web.services import channel_capability_cache
@@ -617,48 +617,15 @@ def _preview_has_complete_verification_code(email_obj: Dict[str, Any], extracted
     if code.casefold() in subject.casefold():
         return True
 
-    preview = " ".join(
-        str(email_obj.get(key) or "")
-        for key in ("body_preview", "body", "body_html")
-    )
+    preview = " ".join(str(email_obj.get(key) or "") for key in ("body_preview", "body", "body_html"))
     return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(code)}(?![A-Za-z0-9])", preview, re.IGNORECASE))
 
 
 def _has_verification_signal(email_obj: Dict[str, Any], extracted: Dict[str, Any]) -> bool:
     """仅让含验证语义的候选进入 AI，普通邮件不触发远程请求。"""
-    if extracted.get("verification_code") or extracted.get("verification_link"):
-        return True
+    from outlook_web.services.verification_code_extraction import has_verification_signal
 
-    text = " ".join(
-        str(email_obj.get(key) or "")
-        for key in ("subject", "body", "body_preview", "body_html")
-    ).casefold()
-    if not text:
-        return False
-
-    from outlook_web.services.verification_extractor import (
-        CODE_CONTEXT_PHRASES,
-        LINK_CONTEXT_PHRASES,
-        VERIFICATION_KEYWORDS,
-    )
-
-    # 单独的 generic "code"/"验证" 太宽，会把代码评审、订单编号等普通邮件送进 AI。
-    weak_keywords = {"code", "验证"}
-    strong_signals = tuple(
-        str(signal or "").casefold()
-        for signal in (*VERIFICATION_KEYWORDS, *CODE_CONTEXT_PHRASES, *LINK_CONTEXT_PHRASES)
-        if str(signal or "").strip().casefold() not in weak_keywords
-    )
-    if any(signal and signal in text for signal in strong_signals):
-        return True
-
-    return bool(
-        re.search(
-            r"\b(?:one[- ]time|passcode|authentication|auth|security\s+code|\d[- ]?digit\s+code)\b",
-            text,
-            re.IGNORECASE,
-        )
-    )
+    return has_verification_signal(email_obj, extracted)
 
 
 def _attach_channel_result_metadata(

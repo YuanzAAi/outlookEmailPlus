@@ -184,11 +184,6 @@ class CloudflareTempMailProviderTests(unittest.TestCase):
                 '{"min_length":1,"max_length":32,"pattern":"^[a-z0-9][a-z0-9._-]*$"}',
             )
 
-            # legacy keys 清空，避免测试被 fallback 逻辑误导
-            settings_repo.set_setting("temp_mail_domains", "[]")
-            settings_repo.set_setting("temp_mail_default_domain", "")
-            settings_repo.set_setting("temp_mail_prefix_rules", "")
-
     def _make_provider(self):
         from outlook_web.services.temp_mail_provider_cf import CloudflareTempMailProvider
 
@@ -894,16 +889,16 @@ class CfProviderFactoryRoutingTests(unittest.TestCase):
         self.assertIsInstance(provider, CloudflareTempMailProvider)
         self.assertEqual(provider.provider_name, "cloudflare_temp_mail")
 
-    def test_factory_still_routes_custom_provider_correctly(self):
+    def test_factory_rejects_removed_custom_provider(self):
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
-            from outlook_web.services.temp_mail_provider_custom import CustomTempMailProvider
-            from outlook_web.services.temp_mail_provider_factory import get_temp_mail_provider
+            from outlook_web.services.temp_mail_provider_factory import TempMailProviderFactoryError, get_temp_mail_provider
 
             settings_repo.set_setting("temp_mail_provider", "custom_domain_temp_mail")
-            provider = get_temp_mail_provider()
+            with self.assertRaises(TempMailProviderFactoryError) as ctx:
+                get_temp_mail_provider()
 
-        self.assertIsInstance(provider, CustomTempMailProvider)
+        self.assertEqual(ctx.exception.code, "TEMP_MAIL_PROVIDER_INVALID")
 
     def test_cloudflare_provider_name_is_in_supported_set(self):
         from outlook_web.repositories import settings as settings_repo

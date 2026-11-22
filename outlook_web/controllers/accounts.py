@@ -2156,8 +2156,8 @@ def _build_export_text(accounts: List[Dict[str, Any]], temp_emails: Optional[Lis
         atype = (acc.get("account_type") or "outlook").strip().lower()
         prov = (acc.get("provider") or "").strip().lower()
 
-        # 兼容历史 provider，统一按临时邮箱导出
-        if prov in {"gptmail", "temp_mail"}:
+        # 临时邮箱统一按临时邮箱分段导出
+        if prov == "temp_mail":
             temp_mail_lines.append(acc.get("email", ""))
             continue
 

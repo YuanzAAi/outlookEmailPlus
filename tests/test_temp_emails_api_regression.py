@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 import uuid
 from unittest.mock import patch
@@ -23,11 +24,11 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
             db.execute("DELETE FROM temp_email_messages")
             db.execute("DELETE FROM temp_emails")
             db.commit()
-            settings_repo.set_setting("temp_mail_provider", "custom_domain_temp_mail")
-            settings_repo.set_setting("temp_mail_domains", "[]")
-            settings_repo.set_setting("temp_mail_default_domain", "")
+            settings_repo.set_setting("temp_mail_provider", "cloudflare_temp_mail")
+            settings_repo.set_setting("cf_worker_domains", "[]")
+            settings_repo.set_setting("cf_worker_default_domain", "")
             settings_repo.set_setting(
-                "temp_mail_prefix_rules",
+                "cf_worker_prefix_rules",
                 '{"min_length":1,"max_length":32,"pattern":"^[a-z0-9][a-z0-9._-]*$"}',
             )
 
@@ -41,9 +42,16 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
             from outlook_web.db import get_db
 
             db = get_db()
+            meta = json.dumps(
+                {
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-reg-test",
+                    "provider_mailbox_id": "1",
+                }
+            )
             db.execute(
-                "INSERT INTO temp_emails (email, status) VALUES (?, 'active')",
-                (email_addr,),
+                "INSERT INTO temp_emails (email, status, meta_json) VALUES (?, 'active', ?)",
+                (email_addr, meta),
             )
             db.commit()
 
@@ -87,8 +95,17 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         email_addr = f"temp_{uuid.uuid4().hex}@temp.example"
 
         with patch(
-            "outlook_web.services.gptmail.generate_temp_email",
-            return_value=(email_addr, None),
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.create_mailbox",
+            return_value={
+                "success": True,
+                "email": email_addr,
+                "provider_name": "cloudflare_temp_mail",
+                "meta": {
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-created-1",
+                    "provider_mailbox_id": "10",
+                },
+            },
         ) as generate_mock:
             resp = client.post(
                 "/api/temp-emails/generate",
@@ -99,7 +116,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         data = resp.get_json()
         self.assertTrue(data["success"])
         self.assertEqual(data["email"], email_addr)
-        generate_mock.assert_called_once_with("alpha", "temp.example")
+        generate_mock.assert_called_once_with(prefix="alpha", domain="temp.example")
 
         listing = client.get("/api/temp-emails")
         self.assertEqual(listing.status_code, 200)
@@ -113,14 +130,19 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
             self.assertIsNotNone(mailbox)
             assert mailbox is not None
             self.assertEqual(mailbox["source"], "custom_domain_temp_mail")
+            self.assertEqual(mailbox["provider_name"], "cloudflare_temp_mail")
 
     def test_generate_temp_email_returns_structured_error_when_provider_fails(self):
         client = self.app.test_client()
         self._login(client)
 
         with patch(
-            "outlook_web.services.gptmail.generate_temp_email",
-            return_value=(None, "domain unavailable"),
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.create_mailbox",
+            return_value={
+                "success": False,
+                "error": "domain unavailable",
+                "error_code": "TEMP_EMAIL_CREATE_FAILED",
+            },
         ):
             resp = client.post(
                 "/api/temp-emails/generate",
@@ -178,7 +200,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         ]
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_emails_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
             return_value=api_messages,
         ):
             resp = client.get(f"/api/temp-emails/{email_addr}/messages")
@@ -187,7 +209,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         data = resp.get_json()
         self.assertTrue(data["success"])
         self.assertEqual(data["count"], 1)
-        self.assertEqual(data["provider"], "custom_domain_temp_mail")
+        self.assertEqual(data["provider"], "cloudflare_temp_mail")
         self.assertEqual(data["method"], "Temp Mail")
         self.assertEqual(data["emails"][0]["id"], "msg-1")
         self.assertEqual(data["emails"][0]["from"], "noreply@example.com")
@@ -205,7 +227,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         client = self.app.test_client()
         self._login(client)
 
-        email_addr = f"legacy_{uuid.uuid4().hex}@temp.example"
+        email_addr = f"cf_{uuid.uuid4().hex}@temp.example"
         with self.app.app_context():
             from outlook_web.repositories import temp_emails as temp_emails_repo
 
@@ -213,16 +235,24 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
                 email_addr=email_addr,
                 mailbox_type="user",
                 visible_in_ui=True,
-                source="legacy_gptmail",
+                source="custom_domain_temp_mail",
+                meta={
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-cf-1",
+                    "provider_mailbox_id": "2",
+                },
             )
 
-        with patch("outlook_web.services.gptmail.get_temp_emails_from_api", return_value=[]):
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+            return_value=[],
+        ):
             resp = client.get(f"/api/temp-emails/{email_addr}/messages")
 
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
         self.assertTrue(data["success"])
-        self.assertEqual(data["provider"], "legacy_bridge")
+        self.assertEqual(data["provider"], "cloudflare_temp_mail")
 
     def test_get_temp_email_messages_returns_502_when_upstream_read_fails(self):
         client = self.app.test_client()
@@ -231,14 +261,11 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         email_addr = f"listfail_{uuid.uuid4().hex}@temp.example"
         self._insert_temp_email(email_addr)
 
+        from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
+
         with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            return_value={
-                "success": False,
-                "error": "API 请求超时",
-                "error_type": "TIMEOUT_ERROR",
-                "details": "request timed out",
-            },
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+            side_effect=TempMailProviderReadError("UPSTREAM_TIMEOUT", "API 请求超时"),
         ):
             resp = client.get(f"/api/temp-emails/{email_addr}/messages")
 
@@ -315,7 +342,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
 
         # refresh_if_missing=0：不允许回源补抓，缓存缺失必须返回 404。
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             side_effect=Exception("should not call upstream when refresh_if_missing=0"),
         ):
             resp = client.get(f"/api/temp-emails/{email_addr}/messages/msg-missing?refresh_if_missing=0")
@@ -335,7 +362,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self._insert_temp_email(email_addr)
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "msg-detail-1",
                 "from_address": "sender@example.com",
@@ -354,7 +381,9 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self.assertEqual(data["email"]["id"], "msg-detail-1")
         self.assertEqual(data["email"]["body_type"], "text")
         self.assertEqual(data["email"]["body"], "Remote detail body")
-        detail_mock.assert_called_once_with(email_addr, "msg-detail-1")
+        detail_mock.assert_called_once()
+        self.assertEqual(detail_mock.call_args.args[0]["email"], email_addr)
+        self.assertEqual(detail_mock.call_args.args[1], "msg-detail-1")
 
     def test_get_temp_email_message_detail_returns_502_when_upstream_read_fails(self):
         client = self.app.test_client()
@@ -363,14 +392,11 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         email_addr = f"detailfail_{uuid.uuid4().hex}@temp.example"
         self._insert_temp_email(email_addr)
 
+        from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
+
         with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            return_value={
-                "success": False,
-                "error": "临时邮箱服务暂时不可用",
-                "error_type": "SERVER_ERROR",
-                "details": "HTTP 503",
-            },
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+            side_effect=TempMailProviderReadError("UPSTREAM_SERVER_ERROR", "临时邮箱服务暂时不可用"),
         ):
             resp = client.get(f"/api/temp-emails/{email_addr}/messages/msg-detail-fail")
 
@@ -387,12 +413,17 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self._insert_temp_email(email_addr)
         self._insert_temp_email_message(email_addr=email_addr, message_id="msg-delete-1")
 
-        with patch("outlook_web.services.gptmail.delete_temp_email_from_api", return_value=True) as delete_mock:
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.delete_message",
+            return_value=True,
+        ) as delete_mock:
             resp = client.delete(f"/api/temp-emails/{email_addr}/messages/msg-delete-1")
 
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.get_json()["success"])
-        delete_mock.assert_called_once_with(email_addr, "msg-delete-1")
+        delete_mock.assert_called_once()
+        self.assertEqual(delete_mock.call_args.args[0]["email"], email_addr)
+        self.assertEqual(delete_mock.call_args.args[1], "msg-delete-1")
 
         with self.app.app_context():
             from outlook_web.repositories import temp_emails as temp_emails_repo
@@ -408,12 +439,16 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self._insert_temp_email_message(email_addr=email_addr, message_id="msg-clear-1")
         self._insert_temp_email_message(email_addr=email_addr, message_id="msg-clear-2")
 
-        with patch("outlook_web.services.gptmail.clear_temp_emails_from_api", return_value=True) as clear_mock:
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.clear_messages",
+            return_value=True,
+        ) as clear_mock:
             resp = client.delete(f"/api/temp-emails/{email_addr}/clear")
 
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.get_json()["success"])
-        clear_mock.assert_called_once_with(email_addr)
+        clear_mock.assert_called_once()
+        self.assertEqual(clear_mock.call_args.args[0]["email"], email_addr)
 
         with self.app.app_context():
             from outlook_web.repositories import temp_emails as temp_emails_repo
@@ -439,7 +474,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         ]
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_emails_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
             return_value=api_messages,
         ):
             resp = client.post(f"/api/temp-emails/{email_addr}/refresh")
@@ -450,14 +485,14 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self.assertEqual(data["new_count"], 1)
         self.assertEqual(data["count"], 1)
         self.assertEqual(data["emails"][0]["id"], "msg-refresh-1")
-        self.assertEqual(data["provider"], "custom_domain_temp_mail")
+        self.assertEqual(data["provider"], "cloudflare_temp_mail")
         self.assertEqual(data["method"], "Temp Mail")
 
     def test_refresh_temp_email_messages_returns_mailbox_provider_name(self):
         client = self.app.test_client()
         self._login(client)
 
-        email_addr = f"refresh_legacy_{uuid.uuid4().hex}@temp.example"
+        email_addr = f"refresh_cf_{uuid.uuid4().hex}@temp.example"
         with self.app.app_context():
             from outlook_web.repositories import temp_emails as temp_emails_repo
 
@@ -465,16 +500,24 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
                 email_addr=email_addr,
                 mailbox_type="user",
                 visible_in_ui=True,
-                source="legacy_gptmail",
+                source="custom_domain_temp_mail",
+                meta={
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-refresh-cf",
+                    "provider_mailbox_id": "3",
+                },
             )
 
-        with patch("outlook_web.services.gptmail.get_temp_emails_from_api", return_value=[]):
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+            return_value=[],
+        ):
             resp = client.post(f"/api/temp-emails/{email_addr}/refresh")
 
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
         self.assertTrue(data["success"])
-        self.assertEqual(data["provider"], "legacy_bridge")
+        self.assertEqual(data["provider"], "cloudflare_temp_mail")
 
     def test_refresh_temp_email_messages_returns_502_when_upstream_read_fails(self):
         client = self.app.test_client()
@@ -483,14 +526,11 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         email_addr = f"refreshfail_{uuid.uuid4().hex}@temp.example"
         self._insert_temp_email(email_addr)
 
+        from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
+
         with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            return_value={
-                "success": False,
-                "error": "API 请求超时",
-                "error_type": "TIMEOUT_ERROR",
-                "details": "request timed out",
-            },
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+            side_effect=TempMailProviderReadError("UPSTREAM_TIMEOUT", "API 请求超时"),
         ):
             resp = client.post(f"/api/temp-emails/{email_addr}/refresh")
 
@@ -588,7 +628,10 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self.assertIn("111111", detail_a.get_json()["email"]["body"])
         self.assertIn("222222", detail_b.get_json()["email"]["body"])
 
-        with patch("outlook_web.services.gptmail.delete_temp_email_from_api", return_value=True):
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.delete_message",
+            return_value=True,
+        ):
             delete_resp = client.delete(f"/api/temp-emails/{email_a}/messages/msg-shared")
 
         self.assertEqual(delete_resp.status_code, 200)
@@ -631,7 +674,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self._insert_temp_email_message(email_addr=email_addr, message_id="msg-delete-fail-1")
 
         with patch(
-            "outlook_web.services.gptmail.delete_temp_email_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.delete_message",
             return_value=False,
         ):
             resp = client.delete(f"/api/temp-emails/{email_addr}/messages/msg-delete-fail-1")
@@ -656,7 +699,7 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self._insert_temp_email_message(email_addr=email_addr, message_id="msg-clear-fail-2")
 
         with patch(
-            "outlook_web.services.gptmail.clear_temp_emails_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.clear_messages",
             return_value=False,
         ):
             resp = client.delete(f"/api/temp-emails/{email_addr}/clear")
@@ -689,11 +732,16 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         detail_data = detail_resp.get_json()
         self.assertEqual(detail_data["email"]["body"], "Body B")
 
-        with patch("outlook_web.services.gptmail.delete_temp_email_from_api", return_value=True) as delete_mock:
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.delete_message",
+            return_value=True,
+        ) as delete_mock:
             delete_resp = client.delete(f"/api/temp-emails/{first_email}/messages/shared-id")
 
         self.assertEqual(delete_resp.status_code, 200)
-        delete_mock.assert_called_once_with(first_email, "shared-id")
+        delete_mock.assert_called_once()
+        self.assertEqual(delete_mock.call_args.args[0]["email"], first_email)
+        self.assertEqual(delete_mock.call_args.args[1], "shared-id")
 
         with self.app.app_context():
             from outlook_web.repositories import temp_emails as temp_emails_repo

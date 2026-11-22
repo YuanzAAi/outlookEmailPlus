@@ -25,12 +25,13 @@ from outlook_web.services.edu_mail import (
     get_reserved_backing_emails,
     message_matches_edu_mail,
 )
-from outlook_web.services.temp_mail_provider_custom import TempMailProviderReadError
+from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
 from outlook_web.services.temp_mail_provider_factory import (
     TempMailProviderFactoryError,
     get_available_providers,
     get_temp_mail_provider,
 )
+from outlook_web.services.verification_code_extraction import has_verification_signal
 from outlook_web.services.verification_extract_log import (
     encode_temp_mail_log_account_id,
     resolve_extract_log_outcome,
@@ -61,8 +62,6 @@ _PROVIDER_CAPABILITY_KEYS = (
     "clear_messages",
 )
 _BUILTIN_PROVIDER_NAMES = {
-    settings_repo.DEFAULT_TEMP_MAIL_PROVIDER,
-    settings_repo.LEGACY_TEMP_MAIL_PROVIDER,
     settings_repo.CLOUDFLARE_TEMP_MAIL_PROVIDER,
 }
 
@@ -1461,13 +1460,14 @@ class TempMailService:
                 raise TempMailError("TEMP_EMAIL_MESSAGE_NOT_FOUND", "未找到邮件", status=404)
             latest = messages[0]
             detail = self.get_message_detail(mailbox, latest["id"])
+            email_obj = {
+                "subject": detail.get("subject") or "",
+                "body": detail.get("content") or "",
+                "body_html": detail.get("html_content") or "",
+                "body_preview": latest.get("content_preview") or "",
+            }
             extracted = extract_verification_info_with_options(
-                {
-                    "subject": detail.get("subject") or "",
-                    "body": detail.get("content") or "",
-                    "body_html": detail.get("html_content") or "",
-                    "body_preview": latest.get("content_preview") or "",
-                },
+                email_obj,
                 code_regex=code_regex,
                 code_length=code_length,
                 code_source=code_source,
@@ -1480,19 +1480,16 @@ class TempMailService:
                     "验证码 AI 已开启，请完整填写 Base URL、API Key、模型 ID",
                     status=400,
                 )
-            extracted = enhance_verification_with_ai_fallback(
-                email={
-                    "subject": detail.get("subject") or "",
-                    "body": detail.get("content") or "",
-                    "body_html": detail.get("html_content") or "",
-                    "body_preview": latest.get("content_preview") or "",
-                },
-                extracted=extracted,
-                code_regex=code_regex,
-                code_length=code_length,
-                code_source=code_source,
-                enforce_mutual_exclusion=False,
-            )
+            gated_preview = apply_confidence_gate(extracted, enforce_mutual_exclusion=False)
+            if extracted.get("verification_code") or has_verification_signal(email_obj, gated_preview):
+                extracted = enhance_verification_with_ai_fallback(
+                    email=email_obj,
+                    extracted=extracted,
+                    code_regex=code_regex,
+                    code_length=code_length,
+                    code_source=code_source,
+                    enforce_mutual_exclusion=False,
+                )
             # 与外部 API 保持一致：应用置信度门控
             extracted = apply_confidence_gate(extracted, enforce_mutual_exclusion=False)
             extracted["matched_email_id"] = latest["id"]

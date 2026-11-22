@@ -28,11 +28,11 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
             db.execute("DELETE FROM temp_emails WHERE email LIKE '%@managed-temp.test'")
             db.commit()
             settings_repo.set_setting("external_api_key", "compat-key")
-            settings_repo.set_setting("temp_mail_provider", "custom_domain_temp_mail")
-            settings_repo.set_setting("temp_mail_domains", "[]")
-            settings_repo.set_setting("temp_mail_default_domain", "")
+            settings_repo.set_setting("temp_mail_provider", "cloudflare_temp_mail")
+            settings_repo.set_setting("cf_worker_domains", "[]")
+            settings_repo.set_setting("cf_worker_default_domain", "")
             settings_repo.set_setting(
-                "temp_mail_prefix_rules",
+                "cf_worker_prefix_rules",
                 '{"min_length":1,"max_length":32,"pattern":"^[a-z0-9][a-z0-9._-]*$"}',
             )
 
@@ -63,6 +63,11 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
                 consumer_key=consumer_key,
                 caller_id="worker-1",
                 task_id="job-001",
+                meta={
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-compat-task",
+                    "provider_mailbox_id": "10",
+                },
             )
             if status != "active":
                 db = get_db()
@@ -84,6 +89,11 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
                 source="custom_domain_temp_mail",
                 prefix=email_addr.split("@", 1)[0],
                 domain="compat-temp.test",
+                meta={
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-compat-user",
+                    "provider_mailbox_id": "11",
+                },
             )
         return email_addr
 
@@ -113,49 +123,32 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
         return message_id
 
     @staticmethod
-    def _success_gptmail_request_factory(*, message_id: str, content: str, subject: str = "Your verification code"):
-        def _fake_gptmail_request(method, endpoint, params=None, json_data=None):
-            if endpoint == "/api/emails":
-                return {
-                    "success": True,
-                    "data": {
-                        "emails": [
-                            {
-                                "id": message_id,
-                                "from_address": "noreply@example.com",
-                                "subject": subject,
-                                "content": content,
-                                "html_content": "",
-                                "timestamp": int(time.time()),
-                            }
-                        ]
-                    },
-                }
-            if endpoint == f"/api/email/{message_id}":
-                return {
-                    "success": True,
-                    "data": {
-                        "id": message_id,
-                        "from_address": "noreply@example.com",
-                        "subject": subject,
-                        "content": content,
-                        "html_content": "",
-                        "timestamp": int(time.time()),
-                    },
-                }
-            return {"success": False, "error": "unexpected endpoint", "error_type": "TEST_ERROR", "details": endpoint}
-
-        return _fake_gptmail_request
+    def _sample_provider_message(*, message_id: str, content: str, subject: str = "Your verification code") -> dict:
+        return {
+            "id": message_id,
+            "from_address": "noreply@example.com",
+            "subject": subject,
+            "content": content,
+            "html_content": "",
+            "timestamp": int(time.time()),
+        }
 
     def test_task_mailbox_external_read_matrix_covers_list_latest_detail_and_verification_endpoints(self):
         email_addr = self._create_task_mailbox()
         message_id = self._seed_message(email_addr)
+        sample_msg = self._sample_provider_message(
+            message_id=message_id,
+            content="Use code 246810 to continue. Verify at https://verify.example/confirm",
+        )
         client = self.app.test_client()
-        with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            side_effect=self._success_gptmail_request_factory(
-                message_id=message_id,
-                content="Use code 246810 to continue. Verify at https://verify.example/confirm",
+        with (
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+                return_value=[sample_msg],
+            ),
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+                return_value=sample_msg,
             ),
         ):
             messages_resp = client.get(
@@ -347,14 +340,15 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
             task_token="tmptask_raw",
         )
         message_id = self._seed_message(email_addr, message_id="msg-raw", content="Raw code 314159")
+        sample_msg = self._sample_provider_message(
+            message_id=message_id,
+            content="Raw code 314159",
+            subject="Raw payload",
+        )
         client = self.app.test_client()
         with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            side_effect=self._success_gptmail_request_factory(
-                message_id=message_id,
-                content="Raw code 314159",
-                subject="Raw payload",
-            ),
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+            return_value=sample_msg,
         ):
             response = client.get(
                 f"/api/external/messages/{message_id}/raw?email={email_addr.lower()}",
@@ -512,11 +506,18 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
             f"/api/external/verification-code?email={email_addr}",
             f"/api/external/verification-link?email={email_addr}",
         ]
-        with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            side_effect=self._success_gptmail_request_factory(
-                message_id=message_id,
-                content="Use code 246810 to continue. Verify at https://verify.example/confirm",
+        sample_msg = self._sample_provider_message(
+            message_id=message_id,
+            content="Use code 246810 to continue. Verify at https://verify.example/confirm",
+        )
+        with (
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+                return_value=[sample_msg],
+            ),
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+                return_value=sample_msg,
             ),
         ):
             for path in owner_paths:
@@ -596,14 +597,11 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
         email_addr = self._create_task_mailbox(email_addr="listfail@compat-temp.test", task_token="tmptask_listfail")
         client = self.app.test_client()
 
+        from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
+
         with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            return_value={
-                "success": False,
-                "error": "API 请求超时",
-                "error_type": "TIMEOUT_ERROR",
-                "details": "request timed out",
-            },
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+            side_effect=TempMailProviderReadError("UPSTREAM_TIMEOUT", "API 请求超时"),
         ):
             for path in (
                 f"/api/external/messages?email={email_addr}",
@@ -620,32 +618,23 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
         email_addr = self._create_task_mailbox(email_addr="detailfail@compat-temp.test", task_token="tmptask_detailfail")
         client = self.app.test_client()
 
-        def _fake_gptmail_request(method, endpoint, params=None, json_data=None):
-            if endpoint == "/api/emails":
-                return {
-                    "success": True,
-                    "data": {
-                        "emails": [
-                            {
-                                "id": "msg-upstream-1",
-                                "from_address": "noreply@example.com",
-                                "subject": "Verify account",
-                                "content": "Code 654321",
-                                "timestamp": int(time.time()),
-                            }
-                        ]
-                    },
-                }
-            if endpoint == "/api/email/msg-upstream-1":
-                return {
-                    "success": False,
-                    "error": "临时邮箱服务暂时不可用",
-                    "error_type": "SERVER_ERROR",
-                    "details": "HTTP 503",
-                }
-            return {"success": False, "error": "unexpected endpoint", "error_type": "TEST_ERROR", "details": endpoint}
+        from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
 
-        with patch("outlook_web.services.gptmail.gptmail_request", side_effect=_fake_gptmail_request):
+        upstream_msg = self._sample_provider_message(
+            message_id="msg-upstream-1",
+            subject="Verify account",
+            content="Code 654321",
+        )
+        with (
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+                return_value=[upstream_msg],
+            ),
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+                side_effect=TempMailProviderReadError("UPSTREAM_SERVER_ERROR", "临时邮箱服务暂时不可用"),
+            ),
+        ):
             detail_resp = client.get(
                 f"/api/external/messages/msg-upstream-1?email={email_addr}",
                 headers=self._headers("compat-key"),
@@ -657,7 +646,49 @@ class ExternalApiTempMailCompatTests(unittest.TestCase):
                 f"/api/external/verification-code?email={email_addr}",
                 f"/api/external/verification-link?email={email_addr}",
             ):
-                with self.subTest(path=path):
+                with (
+                    self.subTest(path=path),
+                    patch(
+                        "outlook_web.services.temp_mail_service.temp_emails_repo.get_temp_email_message_by_id",
+                        return_value=None,
+                    ),
+                ):
                     resp = client.get(path, headers=self._headers("compat-key"))
                     self.assertEqual(resp.status_code, 502)
                     self.assertEqual(resp.get_json()["code"], "UPSTREAM_READ_FAILED")
+
+    def test_external_verification_code_rejects_openai_signin_alert_without_ai_fallback(self):
+        email_addr = self._create_user_mailbox(email_addr="openai-alert@compat-temp.test")
+        alert_msg = {
+            "id": "cf_1341",
+            "from_address": "noreply@tm.openai.com",
+            "subject": "New sign-in to your OpenAI account",
+            "content": (
+                "We noticed a new sign-in to your OpenAI account.\n"
+                "App: Codex\n"
+                "Time: November 22, 2026 at 2:20 AM (EST)\n"
+                "Location: San Jose, CA, US"
+            ),
+            "html_content": "",
+            "timestamp": int(time.time()),
+        }
+        client = self.app.test_client()
+        with (
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+                return_value=[alert_msg],
+            ),
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+                return_value=alert_msg,
+            ),
+            patch("outlook_web.services.external_api.enhance_verification_with_ai_fallback") as ai_mock,
+        ):
+            resp = client.get(
+                f"/api/external/verification-code?email={email_addr}&code_length=4-8",
+                headers=self._headers("compat-key"),
+            )
+
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.get_json()["code"], "VERIFICATION_CODE_NOT_FOUND")
+        ai_mock.assert_not_called()

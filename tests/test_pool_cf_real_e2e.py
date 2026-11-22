@@ -63,12 +63,13 @@ class RealCFWorkerE2ETests(unittest.TestCase):
             settings_repo.set_setting("external_api_ip_whitelist", "[]")
 
             # 配置真实 CF Worker
+            settings_repo.set_setting("temp_mail_provider", "cloudflare_temp_mail")
             settings_repo.set_setting("cf_worker_base_url", self.CF_BASE_URL)
             settings_repo.set_setting("cf_worker_admin_key", self.CF_ADMIN_KEY)
 
             # 配置域名
             settings_repo.set_setting(
-                "temp_mail_domains",
+                "cf_worker_domains",
                 json.dumps([{"name": self.CF_DOMAIN, "enabled": True, "is_default": True}]),
             )
 

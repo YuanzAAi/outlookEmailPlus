@@ -226,7 +226,6 @@ def api_get_settings() -> Any:
 
     # 敏感字段：不返回明文/哈希，仅提供"是否已设置/脱敏展示"
     login_password_value = all_settings.get("login_password") or ""
-    temp_mail_api_key_value = settings_repo.get_temp_mail_api_key()
     external_api_key_value = settings_repo.get_external_api_key()
     external_api_keys = external_api_keys_repo.list_external_api_keys(include_disabled=True)
     usage_summary = external_api_keys_repo.get_external_api_usage_summary(
@@ -248,17 +247,10 @@ def api_get_settings() -> Any:
     safe_settings["allow_login_password_change"] = config.get_allow_login_password_change()
     safe_settings["temp_mail_provider"] = settings_repo.get_temp_mail_provider()
     safe_settings["temp_mail_provider_label"] = "temp_mail"
-    safe_settings["temp_mail_api_base_url"] = settings_repo.get_temp_mail_api_base_url()
-    safe_settings["temp_mail_api_key_set"] = bool(temp_mail_api_key_value)
-    safe_settings["temp_mail_api_key_masked"] = _mask_secret_value(temp_mail_api_key_value) if temp_mail_api_key_value else ""
-    safe_settings["temp_mail_domains"] = settings_repo.get_temp_mail_domains()
-    safe_settings["temp_mail_default_domain"] = settings_repo.get_temp_mail_default_domain()
-    safe_settings["temp_mail_prefix_rules"] = settings_repo.get_temp_mail_prefix_rules()
-    # v0.3: CF Worker 独立域名配置（Tab 重构）
+    # CF Worker 域名与服务配置
     safe_settings["cf_worker_domains"] = settings_repo.get_cf_worker_domains()
     safe_settings["cf_worker_default_domain"] = settings_repo.get_cf_worker_default_domain()
     safe_settings["cf_worker_prefix_rules"] = settings_repo.get_cf_worker_prefix_rules()
-    # Cloudflare Worker 独立配置（与 GPTMail 设置隔离）
     cf_admin_key_value = settings_repo.get_cf_worker_admin_key()
     safe_settings["cf_worker_base_url"] = settings_repo.get_cf_worker_base_url()
     safe_settings["cf_worker_admin_key_set"] = bool(cf_admin_key_value)
@@ -647,50 +639,7 @@ def api_update_settings() -> Any:
         queue_setting_update("temp_mail_provider", provider)
         updated.append("临时邮箱 Provider")
 
-    if "temp_mail_api_base_url" in data:
-        queue_setting_update("temp_mail_api_base_url", str(data["temp_mail_api_base_url"] or "").strip())
-        updated.append("临时邮箱 API 地址")
-
-    if "temp_mail_api_key" in data:
-        new_api_key = str(data["temp_mail_api_key"] or "").strip()
-        existing_api_key = settings_repo.get_temp_mail_api_key()
-        if new_api_key and existing_api_key and new_api_key == _mask_secret_value(existing_api_key):
-            updated.append("临时邮箱 API Key（未变更）")
-        elif new_api_key:
-            queue_setting_update("temp_mail_api_key", new_api_key)
-            queue_setting_update("gptmail_api_key", new_api_key)
-            updated.append("临时邮箱 API Key")
-        else:
-            updated.append("临时邮箱 API Key（空值已忽略）")
-
-    if "temp_mail_domains" in data:
-        try:
-            domains = _parse_temp_mail_domains_input(data["temp_mail_domains"])
-            queue_setting_update("temp_mail_domains", json.dumps(domains, ensure_ascii=False))
-            updated.append("临时邮箱可用域名")
-        except ValueError as exc:
-            errors.append(str(exc))
-        except (TypeError, json.JSONDecodeError):
-            errors.append("temp_mail_domains 格式无效")
-
-    if "temp_mail_default_domain" in data:
-        queue_setting_update(
-            "temp_mail_default_domain",
-            str(data["temp_mail_default_domain"] or "").strip(),
-        )
-        updated.append("临时邮箱默认域名")
-
-    if "temp_mail_prefix_rules" in data:
-        try:
-            prefix_rules = _parse_temp_mail_prefix_rules_input(data["temp_mail_prefix_rules"])
-            queue_setting_update("temp_mail_prefix_rules", json.dumps(prefix_rules, ensure_ascii=False))
-            updated.append("临时邮箱前缀规则")
-        except ValueError as exc:
-            errors.append(str(exc))
-        except (TypeError, json.JSONDecodeError):
-            errors.append("temp_mail_prefix_rules 格式无效")
-
-    # v0.3: CF Worker 独立域名配置（Tab 重构）
+    # CF Worker 域名与服务配置
     if "cf_worker_domains" in data:
         try:
             domains = _parse_temp_mail_domains_input(data["cf_worker_domains"])
@@ -721,7 +670,6 @@ def api_update_settings() -> Any:
         except (TypeError, json.JSONDecodeError):
             errors.append("cf_worker_prefix_rules 格式无效")
 
-    # Cloudflare Worker 独立配置（与 GPTMail 设置完全隔离）
     if "cf_worker_base_url" in data:
         queue_setting_update("cf_worker_base_url", str(data["cf_worker_base_url"] or "").strip())
         updated.append("CF Worker 地址")
@@ -738,19 +686,6 @@ def api_update_settings() -> Any:
             updated.append("CF Worker Admin Key")
         else:
             updated.append("CF Worker Admin Key（空值已忽略）")
-
-    # 更新 gptmail_api_key（兼容旧字段）
-    if "gptmail_api_key" in data:
-        new_api_key = str(data["gptmail_api_key"] or "").strip()
-        existing_api_key = settings_repo.get_temp_mail_api_key()
-        if new_api_key and existing_api_key and new_api_key == _mask_secret_value(existing_api_key):
-            updated.append("兼容旧版临时邮箱 API Key 字段（未变更）")
-        elif new_api_key:
-            queue_setting_update("gptmail_api_key", new_api_key)
-            updated.append("兼容旧版临时邮箱 API Key 字段（已更新）")
-        else:
-            # legacy 字段仅做兼容，不允许空值反向清空正式 temp_mail_api_key。
-            updated.append("兼容旧版临时邮箱 API Key 字段（空值已忽略）")
 
     # 更新对外开放 API Key（建议加密存储）
     if "external_api_key" in data:
@@ -1520,7 +1455,7 @@ def api_sync_cf_worker_domains() -> Any:
     从 CF Worker 的 /open_api/settings 接口同步域名列表到本地配置。
 
     成功后自动写入：
-    - cf_worker_domains：CF Worker 上配置的所有域名（v0.3: 独立 key，不覆盖 GPTMail）
+    - cf_worker_domains：CF Worker 上配置的所有域名
     - cf_worker_default_domain：CF Worker 的默认域名（defaultDomains 第一个）
 
     返回：{"success": True, "domains": [...], "default_domain": "...", "message": "..."}
@@ -1564,7 +1499,6 @@ def api_sync_cf_worker_domains() -> Any:
         )
 
     # 构建 cf_worker_domains 格式（带 enabled/is_default 标记）
-    # v0.3: 同步到独立的 cf_worker_* key，不覆盖 GPTMail 的 temp_mail_* key
     domains_payload = [
         {
             "name": d,

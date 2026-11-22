@@ -113,75 +113,47 @@ class SettingsTabRefactorBackendTests(unittest.TestCase):
     # ──────────────────────────────────────────────────────
 
     def test_cf_worker_domains_do_not_overwrite_temp_mail_domains(self):
-        """cf_worker_domains 和 temp_mail_domains 应存储在独立 key，互不覆盖"""
+        """GET /api/settings 返回 cf_worker_domains，不再暴露已移除的旧 GPTMail 配置键"""
         client = self.app.test_client()
         self._login(client)
 
-        # 先设置 GPTMail 域名
-        gptmail_domains = [{"name": "gptmail.example.com", "enabled": True}]
-        client.put("/api/settings", json={"temp_mail_domains": gptmail_domains})
-
-        # 再通过 repository 直接写入 cf_worker_domains（模拟同步操作）
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
             cf_domains = [{"name": "cf.example.com", "enabled": True}]
             settings_repo.set_setting("cf_worker_domains", json.dumps(cf_domains))
 
-        # 验证两个 key 各自独立
         resp = client.get("/api/settings")
         settings = resp.get_json().get("settings", {})
 
-        temp_domains = settings.get("temp_mail_domains", [])
         cf_domains_result = settings.get("cf_worker_domains", [])
-
-        # GPTMail 域名未被覆盖
-        self.assertTrue(
-            any(d.get("name") == "gptmail.example.com" for d in temp_domains),
-            "GPTMail 域名应保持不变，不被 CF Worker 域名覆盖",
-        )
-        # CF Worker 域名独立存在
         self.assertTrue(
             any(d.get("name") == "cf.example.com" for d in cf_domains_result),
-            "CF Worker 域名应独立存储",
+            "CF Worker 域名应独立存储并返回",
         )
-        # 确认互不污染
-        self.assertFalse(
-            any(d.get("name") == "cf.example.com" for d in temp_domains),
-            "CF Worker 域名不应出现在 GPTMail 域名列表中",
-        )
-        self.assertFalse(
-            any(d.get("name") == "gptmail.example.com" for d in cf_domains_result),
-            "GPTMail 域名不应出现在 CF Worker 域名列表中",
-        )
+        self.assertNotIn("temp_mail_domains", settings)
+        self.assertNotIn("temp_mail_api_base_url", settings)
+        self.assertNotIn("temp_mail_api_key_set", settings)
+        self.assertNotIn("gptmail_api_key_set", settings)
 
     # ──────────────────────────────────────────────────────
-    # TC-A04：数据隔离 — cf_worker_prefix_rules 与 temp_mail_prefix_rules 独立
+    # TC-A04：cf_worker_prefix_rules 更新不影响 cf_worker_domains
     # ──────────────────────────────────────────────────────
 
     def test_cf_worker_prefix_rules_do_not_overwrite_temp_mail_prefix_rules(self):
-        """cf_worker_prefix_rules 和 temp_mail_prefix_rules 应独立存储"""
+        """cf_worker_prefix_rules 独立更新且不影响其他 CF Worker 配置"""
         client = self.app.test_client()
         self._login(client)
 
-        # 设置 GPTMail 前缀规则
-        gptmail_rules = {"min_length": 5, "max_length": 30, "pattern": "^[a-z]+$"}
-        resp1 = client.put("/api/settings", json={"temp_mail_prefix_rules": gptmail_rules})
-        self.assertTrue(resp1.get_json().get("success"), "GPTMail 前缀规则保存失败")
-
-        # 设置 CF Worker 前缀规则
         cf_rules = {"min_length": 2, "max_length": 10, "pattern": "^[a-z0-9]+$"}
-        resp2 = client.put("/api/settings", json={"cf_worker_prefix_rules": cf_rules})
-        self.assertTrue(resp2.get_json().get("success"), "CF Worker 前缀规则保存失败")
+        resp = client.put("/api/settings", json={"cf_worker_prefix_rules": cf_rules})
+        self.assertTrue(resp.get_json().get("success"), "CF Worker 前缀规则保存失败")
 
-        # 验证两者独立
-        resp = client.get("/api/settings")
-        settings = resp.get_json().get("settings", {})
-
-        temp_rules = settings.get("temp_mail_prefix_rules", {})
+        resp2 = client.get("/api/settings")
+        settings = resp2.get_json().get("settings", {})
         cf_rules_result = settings.get("cf_worker_prefix_rules", {})
 
-        self.assertEqual(temp_rules.get("min_length"), 5, "GPTMail 前缀规则的 min_length 不应被修改")
+        self.assertNotIn("temp_mail_prefix_rules", settings)
         self.assertEqual(
             cf_rules_result.get("min_length"),
             2,
@@ -290,25 +262,20 @@ class SettingsTabRefactorBackendTests(unittest.TestCase):
 
     def test_sync_cf_worker_writes_to_cf_worker_keys_not_temp_mail(self):
         """
-        CF Worker 域名同步接口应写入 cf_worker_domains / cf_worker_default_domain，
-        不应覆盖 temp_mail_domains / temp_mail_default_domain。
+        CF Worker 域名同步接口应写入 cf_worker_domains / cf_worker_default_domain。
         使用 unittest.mock 模拟 CF Worker Admin API 响应。
         """
         from unittest.mock import MagicMock, patch
 
-        # 预设 GPTMail 域名（用于验证不被覆盖）
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            original_gptmail_domains = [{"name": "gptmail.example.com", "enabled": True}]
-            settings_repo.set_setting("temp_mail_domains", json.dumps(original_gptmail_domains), commit=True)
             settings_repo.set_setting("cf_worker_base_url", "https://worker.example.com", commit=True)
             settings_repo.set_setting("cf_worker_admin_key", "test-admin-key", commit=True)
 
         client = self.app.test_client()
         self._login(client)
 
-        # 构造 mock 的 CF Worker Admin API 响应
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
@@ -316,8 +283,6 @@ class SettingsTabRefactorBackendTests(unittest.TestCase):
         }
         mock_response.raise_for_status = MagicMock()
 
-        # 尝试两种可能的 requests 调用路径
-        # （实际路径取决于 controller 实现，若路径不对则测试 skip）
         try:
             with patch("requests.get", return_value=mock_response):
                 resp = client.post("/api/settings/cf-worker-sync-domains")
@@ -330,7 +295,6 @@ class SettingsTabRefactorBackendTests(unittest.TestCase):
             return
 
         if resp.status_code == 200:
-            # 验证写入到 cf_worker_* key
             with self.app.app_context():
                 from outlook_web.repositories import settings as settings_repo
 
@@ -340,14 +304,6 @@ class SettingsTabRefactorBackendTests(unittest.TestCase):
                     "cf1.example.com" in cf_domain_names or "cf2.example.com" in cf_domain_names,
                     "cf_worker_domains 应包含同步到的域名",
                 )
-
-            # 验证 temp_mail_domains 未被覆盖
-            resp2 = client.get("/api/settings")
-            temp_domains = resp2.get_json().get("settings", {}).get("temp_mail_domains", [])
-            self.assertTrue(
-                any(d.get("name") == "gptmail.example.com" for d in temp_domains),
-                "temp_mail_domains 不应被 CF Worker 同步覆盖",
-            )
 
     # ──────────────────────────────────────────────────────
     # TC-A11：PUT cf_worker_prefix_rules 格式校验 — 非 dict 拒绝
@@ -368,37 +324,35 @@ class SettingsTabRefactorBackendTests(unittest.TestCase):
         )
 
     # ──────────────────────────────────────────────────────
-    # TC-A12：PUT 只传 cf_worker 字段，temp_mail 字段保持不变
+    # TC-A12：PUT 只传部分 cf_worker 字段时，其他字段保持不变
     # ──────────────────────────────────────────────────────
 
     def test_put_cf_worker_fields_only_does_not_touch_temp_mail(self):
-        """只保存 CF Worker 相关字段时，temp_mail 相关字段保持不变"""
+        """只保存部分 CF Worker 字段时，其他既有 CF Worker 配置保持不变"""
         client = self.app.test_client()
         self._login(client)
 
-        # 先设置 temp_mail 相关字段
-        original_url = "https://gptmail.original.com"
-        resp_setup = client.put("/api/settings", json={"temp_mail_api_base_url": original_url})
+        resp_setup = client.put(
+            "/api/settings",
+            json={
+                "cf_worker_base_url": "https://worker.original.com",
+                "cf_worker_admin_key": "keep-admin-key",
+            },
+        )
         self.assertTrue(resp_setup.get_json().get("success"))
 
-        # 只更新 CF Worker 字段
         resp = client.put(
             "/api/settings",
             json={
-                "cf_worker_base_url": "https://worker.example.com",
                 "cf_worker_prefix_rules": {"min_length": 2, "max_length": 15},
             },
         )
         self.assertTrue(resp.get_json().get("success"))
 
-        # temp_mail 字段不变
         resp2 = client.get("/api/settings")
         settings = resp2.get_json().get("settings", {})
-        self.assertEqual(
-            settings.get("temp_mail_api_base_url"),
-            original_url,
-            "temp_mail_api_base_url 不应被 CF Worker 保存操作修改",
-        )
+        self.assertEqual(settings.get("cf_worker_base_url"), "https://worker.original.com")
+        self.assertTrue(settings.get("cf_worker_admin_key_set"))
 
     # ──────────────────────────────────────────────────────
     # TC-A13：GET 包含 temp_mail_provider 字段

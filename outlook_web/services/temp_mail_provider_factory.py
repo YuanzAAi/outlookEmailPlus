@@ -18,13 +18,10 @@ _PLUGIN_LOAD_STATE: dict[str, dict[str, Any]] = {}
 # 热刷新保护：内置 provider 不清空
 _BUILTIN_PROVIDERS = {
     settings_repo.CLOUDFLARE_TEMP_MAIL_PROVIDER,
-    settings_repo.DEFAULT_TEMP_MAIL_PROVIDER,
-    settings_repo.LEGACY_TEMP_MAIL_PROVIDER,
 }
 
 # 触发内置 provider 装饰器注册
 import outlook_web.services.temp_mail_provider_cf  # noqa: F401,E402
-import outlook_web.services.temp_mail_provider_custom  # noqa: F401,E402
 
 
 class TempMailProviderFactoryError(Exception):

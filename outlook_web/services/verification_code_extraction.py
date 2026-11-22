@@ -32,7 +32,88 @@ VERIFICATION_KEYWORDS = [
     "短信验证码",
     "認証コード",
     "検証コード",
+    "passcode",
 ]
+
+# 仅针对裸关键词 "code" 的明确非验证复合词，避免 "zip code" / "error code" / "discount code" 误判
+_NON_VERIFICATION_CODE_PREFIXES = (
+    "zip",
+    "postal",
+    "area",
+    "country",
+    "error",
+    "status",
+    "exit",
+    "http",
+    "response",
+    "source",
+    "qr",
+    "bar",
+    "color",
+    "colour",
+    "dress",
+    "discount",
+    "promo",
+    "promotional",
+    "coupon",
+    "voucher",
+    "product",
+    "item",
+    "order",
+    "tracking",
+    "reference",
+    "swift",
+    "sort",
+    "routing",
+)
+_NON_VERIFICATION_CODE_PREFIX_RE = re.compile(
+    rf"(?:^|[^a-z])(?:{'|'.join(_NON_VERIFICATION_CODE_PREFIXES)})[\s_-]+$",
+    re.IGNORECASE,
+)
+_NON_VERIFICATION_CODE_SUFFIX_RE = re.compile(r"^\s+of\s+conduct\b", re.IGNORECASE)
+
+_MONTH_PATTERN = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_YEAR_BEFORE_MONTH_RE = re.compile(
+    rf"(?:^|[^a-z]){_MONTH_PATTERN}\.?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?)?\s*,?\s*$",
+    re.IGNORECASE,
+)
+_YEAR_AFTER_MONTH_RE = re.compile(rf"^\s*,?\s*{_MONTH_PATTERN}\.?\b", re.IGNORECASE)
+_YEAR_NUMERIC_AFTER_RE = re.compile(r"^[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)")
+_YEAR_NUMERIC_BEFORE_RE = re.compile(r"(?<!\d)\d{1,2}[-/.]\d{1,2}[-/.]$")
+_YEAR_CJK_AFTER_RE = re.compile(r"^\s*[年년]")
+_YEAR_COPYRIGHT_BEFORE_RE = re.compile(
+    r"(?:©|\(c\)|copyright(?:\s*(?:©|\(c\)))?|版权所有)\s*(?:(?:19|20)\d{2}\s*[-–—]\s*)?$",
+    re.IGNORECASE,
+)
+_YEAR_TIME_OR_TZ_AFTER_RE = re.compile(
+    r"^(?:,?\s+(?:at\s+)?\d{1,2}:\d{2}|\s+(?:utc|gmt|est|edt|cst|cdt|mst|mdt|pst|pdt|cet|cest|jst|kst|ist|bst)\b)",
+    re.IGNORECASE,
+)
+_YEAR_RANGE_BEFORE_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}\s*[-–—]\s*$")
+_YEAR_RANGE_AFTER_RE = re.compile(r"^\s*[-–—]\s*(?:19|20)\d{2}(?!\d)")
+_MILITARY_TIME_AFTER_RE = re.compile(
+    r"^\s*(?:hours?|hrs?|utc|gmt|est|edt|cst|cdt|mst|mdt|pst|pdt)\b",
+    re.IGNORECASE,
+)
+_CURRENCY_BEFORE_RE = re.compile(r"[$€£¥₩]\s*$")
+_UNIT_AFTER_RE = re.compile(
+    r"^\s*(?:%|(?:px|em|rem|pt|ms|mb|gb|kb|tb|mhz|ghz|usd|eur|cny|rmb|jpy|gbp)\b)",
+    re.IGNORECASE,
+)
+_IMMEDIATE_NON_VERIFICATION_LABEL_RE = re.compile(
+    r"(?:^|[\s,:(（\[【])"
+    r"(?:order|invoice|reference|tracking|ticket|receipt|transaction|item|product)"
+    r"(?:\s+(?:no\.?|num(?:ber)?|id))?\s*[:：#＃-]?\s*$"
+    r"|(?:订单号?|发票号?|参考号?|追踪号?|交易号?|编号)\s*[:：#＃-]?\s*$",
+    re.IGNORECASE,
+)
+_SIGNAL_REGEX = re.compile(
+    r"\b(?:one[- ]time|passcode|authentication|auth|security\s+code|\d[- ]?digit\s+code)\b",
+    re.IGNORECASE,
+)
 
 VERIFICATION_PATTERN = r"(?<![A-Z0-9])[A-Z0-9]{4,8}(?![A-Z0-9])"
 
@@ -64,8 +145,8 @@ NON_VERIFICATION_CONTEXT = (
     "番号",
 )
 
-# 带连字符字母数字验证码，例如 x.ai 的 84A-KMN
-HYPHENATED_VERIFICATION_PATTERN = r"(?<![A-Z0-9])([A-Z0-9]{2,4}-[A-Z0-9]{2,4})(?=$|[^A-Z0-9-]|[A-Z][a-z])"
+# 带连字符字母数字验证码，例如 x.ai 的 84A-KMN（左边界同步排除连字符，避免从 2026-11-22 截出 11-22）
+HYPHENATED_VERIFICATION_PATTERN = r"(?<![A-Z0-9-])([A-Z0-9]{2,4}-[A-Z0-9]{2,4})(?=$|[^A-Z0-9-]|[A-Z][a-z])"
 
 CODE_CONTEXT_PHRASES = [
     "validate your email",
@@ -281,15 +362,126 @@ def _collect_valid_code_matches(email_content: str, code_re: re.Pattern[str]) ->
     return [match for match in code_re.finditer(email_content) if _is_valid_code_candidate(match.group(0) or "")]
 
 
-def _is_match_inside_link_or_email(email_content: str, match: re.Match[str]) -> bool:
-    start = match.start()
-    end = match.end()
+def _is_span_inside_link_or_email(email_content: str, start: int, end: int) -> bool:
     token_start = max(email_content.rfind(separator, 0, start) for separator in (" ", "\t", "\r", "\n")) + 1
     token_ends = [position for separator in (" ", "\t", "\r", "\n") if (position := email_content.find(separator, end)) != -1]
     token_end = min(token_ends) if token_ends else len(email_content)
     token = email_content[token_start:token_end].strip("<>[](){}'\"，。；！？")
     token_lower = token.lower()
     return "://" in token_lower or token_lower.startswith("www.") or "@" in token
+
+
+def _is_match_inside_link_or_email(email_content: str, match: re.Match[str]) -> bool:
+    return _is_span_inside_link_or_email(email_content, match.start(), match.end())
+
+
+def _is_ascii_alpha(char: str) -> bool:
+    return bool(char) and char.isascii() and char.isalpha()
+
+
+def _is_valid_keyword_occurrence(
+    email_content: str,
+    content_lower: str,
+    pos: int,
+    keyword_lower: str,
+) -> bool:
+    end_pos = pos + len(keyword_lower)
+    if _is_ascii_alpha(keyword_lower[0]) and pos > 0 and _is_ascii_alpha(email_content[pos - 1]):
+        return False
+    if _is_ascii_alpha(keyword_lower[-1]) and end_pos < len(email_content) and _is_ascii_alpha(email_content[end_pos]):
+        return False
+    if _is_span_inside_link_or_email(email_content, pos, end_pos):
+        return False
+
+    if keyword_lower == "code":
+        before = content_lower[max(0, pos - 24) : pos]
+        after = content_lower[end_pos : min(len(content_lower), end_pos + 24)]
+        if _NON_VERIFICATION_CODE_PREFIX_RE.search(before) or _NON_VERIFICATION_CODE_SUFFIX_RE.search(after):
+            return False
+    return True
+
+
+def _iter_keyword_positions(email_content: str, content_lower: str, keyword_lower: str) -> List[int]:
+    if not keyword_lower:
+        return []
+    positions: List[int] = []
+    search_from = 0
+    step = max(len(keyword_lower), 1)
+    while search_from < len(email_content):
+        pos = content_lower.find(keyword_lower, search_from)
+        if pos == -1:
+            break
+        if _is_valid_keyword_occurrence(email_content, content_lower, pos, keyword_lower):
+            positions.append(pos)
+        search_from = pos + step
+    return positions
+
+
+def _is_non_code_contextual_match(email_content: str, match: re.Match[str]) -> bool:
+    if _is_match_inside_link_or_email(email_content, match):
+        return True
+
+    value = match.group(0) or ""
+    start = match.start()
+    end = match.end()
+    before = email_content[max(0, start - 32) : start]
+    after = email_content[end : min(len(email_content), end + 32)]
+
+    if value.isdigit():
+        if _CURRENCY_BEFORE_RE.search(before) or _UNIT_AFTER_RE.search(after):
+            return True
+
+        if len(value) == 4:
+            number = int(value)
+            if 1900 <= number <= 2100 and (
+                _YEAR_NUMERIC_AFTER_RE.search(after)
+                or _YEAR_NUMERIC_BEFORE_RE.search(before)
+                or _YEAR_CJK_AFTER_RE.search(after)
+                or _YEAR_BEFORE_MONTH_RE.search(before)
+                or _YEAR_AFTER_MONTH_RE.search(after)
+                or _YEAR_COPYRIGHT_BEFORE_RE.search(before)
+                or _YEAR_TIME_OR_TZ_AFTER_RE.search(after)
+                or _YEAR_RANGE_BEFORE_RE.search(before)
+                or _YEAR_RANGE_AFTER_RE.search(after)
+            ):
+                return True
+
+            hour = int(value[:2])
+            minute = int(value[2:])
+            if 0 <= hour <= 23 and 0 <= minute <= 59 and _MILITARY_TIME_AFTER_RE.search(after):
+                return True
+
+    clause_before = re.split(r"[\r\n.!?;。！？；]", before)[-1]
+    if _IMMEDIATE_NON_VERIFICATION_LABEL_RE.search(clause_before):
+        return True
+
+    return False
+
+
+def has_verification_signal(email_obj: Dict[str, Any], extracted: Dict[str, Any]) -> bool:
+    """仅让含验证语义的候选进入 AI，普通邮件不触发远程请求。"""
+    if extracted.get("verification_code") or extracted.get("verification_link"):
+        return True
+
+    email_input = VerificationInput.from_email_dict(email_obj)
+    content = extract_content_text_without_subject(email_input)
+    combined = f"{email_input.subject} {content}".strip()
+    if not combined:
+        return False
+
+    combined_lower = combined.casefold()
+    # 单独的 generic "code"/"验证" 太宽，会把代码评审、订单编号等普通邮件送进 AI。
+    weak_keywords = {"code", "验证"}
+    strong_signals = tuple(
+        str(signal or "").strip().casefold()
+        for signal in (*VERIFICATION_KEYWORDS, *CODE_CONTEXT_PHRASES, *LINK_CONTEXT_PHRASES)
+        if str(signal or "").strip().casefold() not in weak_keywords
+    )
+    for signal in strong_signals:
+        if signal and _iter_keyword_positions(combined, combined_lower, signal):
+            return True
+
+    return bool(_SIGNAL_REGEX.search(combined_lower))
 
 
 def _has_non_verification_context(email_content: str, match: re.Match[str]) -> bool:
@@ -372,6 +564,11 @@ def _is_valid_hyphenated_code(code: str) -> bool:
     alnum = "".join(parts)
     if not (4 <= len(alnum) <= 10):
         return False
+    if parts[0].isdigit() and len(parts[0]) == 4 and 1900 <= int(parts[0]) <= 2100:
+        if parts[1].isdigit() and (
+            (len(parts[1]) == 4 and 1900 <= int(parts[1]) <= 2100) or (len(parts[1]) == 2 and 1 <= int(parts[1]) <= 12)
+        ):
+            return False
     if any(c.isdigit() for c in alnum):
         return True
     return len(alnum) >= 6 and all(len(part) >= 3 for part in parts) and alnum.isalpha()
@@ -388,7 +585,7 @@ def _find_hyphenated_code_in_text(text: str) -> Optional[str]:
 
     for match in re.finditer(HYPHENATED_VERIFICATION_PATTERN, text, re.IGNORECASE):
         code = match.group(1)
-        if _is_valid_hyphenated_code(code):
+        if _is_valid_hyphenated_code(code) and not _is_span_inside_link_or_email(text, match.start(1), match.end(1)):
             return code
     return None
 
@@ -400,15 +597,15 @@ def smart_extract_hyphenated_verification_code(email_content: str) -> Optional[s
     content_lower = email_content.lower()
     for keyword in VERIFICATION_KEYWORDS:
         keyword_lower = keyword.lower()
-        pos = content_lower.find(keyword_lower)
-        if pos == -1:
-            continue
-
-        start = max(0, pos - 50)
-        end = min(len(email_content), pos + len(keyword) + 50)
-        code = _find_hyphenated_code_in_text(email_content[start:end])
-        if code:
-            return code
+        for pos in _iter_keyword_positions(email_content, content_lower, keyword_lower):
+            start = max(0, pos - 50)
+            end = min(len(email_content), pos + len(keyword) + 50)
+            for match in re.finditer(HYPHENATED_VERIFICATION_PATTERN, email_content[start:end], re.IGNORECASE):
+                code = match.group(1)
+                abs_start = start + match.start(1)
+                abs_end = start + match.end(1)
+                if _is_valid_hyphenated_code(code) and not _is_span_inside_link_or_email(email_content, abs_start, abs_end):
+                    return code
     return None
 
 
@@ -423,9 +620,7 @@ def smart_extract_verification_code(email_content: str) -> Optional[str]:
         return None
 
     code_re = re.compile(VERIFICATION_PATTERN, re.IGNORECASE)
-    return smart_extract_code_by_keywords(email_content, code_re) or smart_extract_hyphenated_verification_code(
-        email_content
-    )
+    return smart_extract_code_by_keywords(email_content, code_re) or smart_extract_hyphenated_verification_code(email_content)
 
 
 def fallback_extract_verification_code(email_content: str) -> Optional[str]:
@@ -433,9 +628,7 @@ def fallback_extract_verification_code(email_content: str) -> Optional[str]:
         return None
 
     code_re = re.compile(VERIFICATION_PATTERN, re.IGNORECASE)
-    return fallback_extract_code(email_content, code_re) or fallback_extract_hyphenated_verification_code(
-        email_content
-    )
+    return fallback_extract_code(email_content, code_re) or fallback_extract_hyphenated_verification_code(email_content)
 
 
 def smart_extract_code_by_keywords(email_content: str, code_re: re.Pattern[str]) -> Optional[str]:
@@ -449,25 +642,14 @@ def smart_extract_code_by_keywords(email_content: str, code_re: re.Pattern[str])
             continue
 
         # 同一关键词可能先出现在主题或链接说明中，不能只看第一次出现。
-        # 使用原文坐标调用 URL/邮箱排除逻辑，避免截断窗口丢失 ``https://`` 前缀。
-        search_from = 0
-        while search_from < len(email_content):
-            pos = content_lower.find(keyword_lower, search_from)
-            if pos == -1:
-                break
-
+        # 使用原文坐标校验词边界与非验证码上下文，避免误匹配 Codex/日期/URL。
+        for pos in _iter_keyword_positions(email_content, content_lower, keyword_lower):
             start = max(0, pos - 50)
             end = min(len(email_content), pos + len(keyword) + 50)
             for match in code_re.finditer(email_content, start, end):
                 value = match.group(0)
-                if (
-                    value
-                    and any(c.isdigit() for c in value)
-                    and not _is_match_inside_link_or_email(email_content, match)
-                ):
+                if value and any(c.isdigit() for c in value) and not _is_non_code_contextual_match(email_content, match):
                     return value
-
-            search_from = pos + max(len(keyword_lower), 1)
     return None
 
 

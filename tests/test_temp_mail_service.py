@@ -197,7 +197,7 @@ class TempMailServiceTests(unittest.TestCase):
 
     def test_cloudflare_address_sync_logs_repeated_failure_once_per_interval(self):
         with self.app.app_context():
-            from outlook_web.services.temp_mail_provider_custom import TempMailProviderReadError
+            from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
             from outlook_web.services.temp_mail_service import TempMailService
 
             provider = _FakeCloudflareProvider()
@@ -619,10 +619,48 @@ class TempMailServiceTests(unittest.TestCase):
         self.assertEqual(result["matched_email_id"], "msg-1")
         self.assertIn("formatted", result)
 
+    def test_extract_verification_skips_ai_fallback_for_non_verification_login_alert(self):
+        with self.app.app_context():
+            from outlook_web.services.temp_mail_service import TempMailError, TempMailService
+
+            provider = _FakeTempMailProvider()
+            alert_body = (
+                "We noticed a new sign-in to your OpenAI account.\n"
+                "App: Codex\n"
+                "Time: November 22, 2026 at 2:20 AM (EST)\n"
+                "Location: San Jose, CA, US"
+            )
+            provider.list_payload = [
+                {
+                    "id": "msg-alert-1",
+                    "from_address": "noreply@tm.openai.com",
+                    "subject": "New sign-in to your OpenAI account",
+                    "content": alert_body,
+                    "timestamp": 1711111115,
+                }
+            ]
+            provider.detail_payload["msg-alert-1"] = {
+                "id": "msg-alert-1",
+                "from_address": "noreply@tm.openai.com",
+                "subject": "New sign-in to your OpenAI account",
+                "content": alert_body,
+                "html_content": "",
+                "timestamp": 1711111115,
+            }
+            service = TempMailService(provider=provider)
+            service.generate_user_mailbox(prefix="alert", domain="mail.service.test")
+
+            with patch("outlook_web.services.temp_mail_service.enhance_verification_with_ai_fallback") as ai_mock:
+                with self.assertRaises(TempMailError) as ctx:
+                    service.extract_verification("alert@mail.service.test")
+
+        self.assertEqual(ctx.exception.code, "VERIFICATION_CODE_NOT_FOUND")
+        ai_mock.assert_not_called()
+
     def test_list_messages_does_not_mask_upstream_failure_as_cached_result(self):
         with self.app.app_context():
             from outlook_web.repositories import temp_emails as temp_emails_repo
-            from outlook_web.services.temp_mail_provider_custom import TempMailProviderReadError
+            from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
             from outlook_web.services.temp_mail_service import TempMailError, TempMailService
 
             provider = _FakeTempMailProvider()
@@ -656,7 +694,7 @@ class TempMailServiceTests(unittest.TestCase):
 
     def test_get_message_detail_does_not_map_upstream_failure_to_not_found(self):
         with self.app.app_context():
-            from outlook_web.services.temp_mail_provider_custom import TempMailProviderReadError
+            from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
             from outlook_web.services.temp_mail_service import TempMailError, TempMailService
 
             provider = _FakeTempMailProvider()
@@ -678,7 +716,7 @@ class TempMailServiceTests(unittest.TestCase):
 
     def test_refresh_message_detail_surfaces_upstream_failure(self):
         with self.app.app_context():
-            from outlook_web.services.temp_mail_provider_custom import TempMailProviderReadError
+            from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
             from outlook_web.services.temp_mail_service import TempMailError, TempMailService
 
             provider = _FakeTempMailProvider()

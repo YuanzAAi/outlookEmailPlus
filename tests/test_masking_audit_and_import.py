@@ -42,8 +42,10 @@ class MaskingAuditAndImportTests(unittest.TestCase):
         self.assertNotIn("login_password", settings)
         self.assertNotIn("gptmail_api_key", settings)
         self.assertNotIn("gptmail_api_key_set", settings)
+        self.assertNotIn("temp_mail_api_key", settings)
+        self.assertNotIn("temp_mail_api_key_set", settings)
         self.assertIn("login_password_set", settings)
-        self.assertIn("temp_mail_api_key_set", settings)
+        self.assertIn("cf_worker_admin_key_set", settings)
 
     def test_account_get_does_not_return_password_or_refresh_token(self):
         unique = uuid.uuid4().hex
@@ -211,11 +213,33 @@ class MaskingAuditAndImportTests(unittest.TestCase):
         unique = uuid.uuid4().hex
         email_addr = f"tmp_{unique}@example.com"
 
-        # Mock legacy bridge 返回元组 (email_addr, None)
-        # 当前正式入口经 temp mail provider 间接调用兼容 bridge，因此这里仍 patch gptmail 模块。
-        from outlook_web.services import gptmail as gptmail_service
-
-        with patch.object(gptmail_service, "generate_temp_email", return_value=(email_addr, None)):
+        with (
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.create_mailbox",
+                return_value={
+                    "success": True,
+                    "email": email_addr,
+                    "provider_name": "cloudflare_temp_mail",
+                    "meta": {
+                        "provider_name": "cloudflare_temp_mail",
+                        "provider_jwt": "jwt-audit-test",
+                        "provider_mailbox_id": "1",
+                    },
+                },
+            ),
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_options",
+                return_value={
+                    "provider": "cloudflare_temp_mail",
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_label": "cloudflare_temp_mail",
+                    "domain_strategy": "auto_or_manual",
+                    "default_mode": "auto",
+                    "domains": [],
+                    "prefix_rules": {"min_length": 1, "max_length": 32, "pattern": r"^[a-z0-9][a-z0-9._-]*$"},
+                },
+            ),
+        ):
             resp = client.post("/api/temp-emails/generate", json={})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json().get("success"), True)
@@ -227,7 +251,10 @@ class MaskingAuditAndImportTests(unittest.TestCase):
         create_logs = create_data.get("logs") or []
         self.assertTrue([r for r in create_logs if r.get("resource_id") == email_addr])
 
-        with patch.object(gptmail_service, "clear_temp_emails_from_api", return_value=True):
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.clear_messages",
+            return_value=True,
+        ):
             conn = self.module.create_sqlite_connection()
             try:
                 conn.execute(

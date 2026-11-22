@@ -1635,11 +1635,8 @@ ${details}
                         verificationAiTestResultEl.style.color = 'var(--text-secondary, #666)';
                     }
 
-                    // v0.3: Provider 选择器改为单选按钮
-                    const rawProvider = data.settings.temp_mail_provider || 'legacy_bridge';
-                    const mappedProvider = (rawProvider === 'custom_domain_temp_mail' || rawProvider === 'legacy_bridge' || rawProvider === 'legacy_gptmail' || rawProvider === 'gptmail')
-                        ? 'legacy_bridge'
-                        : rawProvider;
+                    // Provider 单选按钮
+                    const mappedProvider = data.settings.temp_mail_provider || 'cloudflare_temp_mail';
                     const providerGroup = document.querySelector('.provider-radio-group');
                     if (providerGroup) {
                         providerGroup.dataset.pendingProvider = mappedProvider;
@@ -1653,37 +1650,6 @@ ${details}
                     }
                     if (typeof onTempMailProviderChange === 'function') {
                         onTempMailProviderChange(mappedProvider);
-                    }
-
-                    const tempMailApiBaseUrlEl = document.getElementById('settingsTempMailApiBaseUrl');
-                    if (tempMailApiBaseUrlEl) {
-                        tempMailApiBaseUrlEl.value = data.settings.temp_mail_api_base_url || '';
-                    }
-
-                    // 临时邮箱 API Key（v0.3: ID 从 settingsApiKey 改为 settingsTempMailApiKey）
-                    const tempMailApiKeyEl = document.getElementById('settingsTempMailApiKey');
-                    if (tempMailApiKeyEl) {
-                        const maskedValue = data.settings.temp_mail_api_key_masked || '';
-                        tempMailApiKeyEl.value = maskedValue;
-                        tempMailApiKeyEl.dataset.maskedValue = maskedValue;
-                        tempMailApiKeyEl.dataset.isSet = data.settings.temp_mail_api_key_set ? 'true' : 'false';
-                    }
-
-                    const tempMailDomainsEl = document.getElementById('settingsTempMailDomains');
-                    if (tempMailDomainsEl) {
-                        const domains = Array.isArray(data.settings.temp_mail_domains) ? data.settings.temp_mail_domains : [];
-                        tempMailDomainsEl.value = domains.length ? JSON.stringify(domains, null, 2) : '';
-                    }
-
-                    const tempMailDefaultDomainEl = document.getElementById('settingsTempMailDefaultDomain');
-                    if (tempMailDefaultDomainEl) {
-                        tempMailDefaultDomainEl.value = data.settings.temp_mail_default_domain || '';
-                    }
-
-                    const tempMailPrefixRulesEl = document.getElementById('settingsTempMailPrefixRules');
-                    if (tempMailPrefixRulesEl) {
-                        const prefixRules = data.settings.temp_mail_prefix_rules || {};
-                        tempMailPrefixRulesEl.value = Object.keys(prefixRules).length ? JSON.stringify(prefixRules, null, 2) : '';
                     }
 
                     // CF Worker 独立配置
@@ -2053,17 +2019,8 @@ ${details}
             const verificationAiApiKeyMasked = verificationAiApiKeyEl ? (verificationAiApiKeyEl.dataset.maskedValue || '') : '';
             const verificationAiApiKeyIsSet = verificationAiApiKeyEl ? verificationAiApiKeyEl.dataset.isSet === 'true' : false;
 
-            // v0.3: Provider 改为 radio button
+            // Provider 单选按钮
             const tempMailProviderRadio = document.querySelector('input[name="tempMailProvider"]:checked');
-            const tempMailApiBaseUrlEl = document.getElementById('settingsTempMailApiBaseUrl');
-            const tempMailApiKeyEl = document.getElementById('settingsTempMailApiKey');
-            const tempMailDomainsEl = document.getElementById('settingsTempMailDomains');
-            const tempMailDefaultDomainEl = document.getElementById('settingsTempMailDefaultDomain');
-            const tempMailPrefixRulesEl = document.getElementById('settingsTempMailPrefixRules');
-
-            const tempMailApiKey = tempMailApiKeyEl ? tempMailApiKeyEl.value.trim() : '';
-            const tempMailApiKeyMasked = tempMailApiKeyEl ? (tempMailApiKeyEl.dataset.maskedValue || '') : '';
-            const tempMailApiKeyIsSet = tempMailApiKeyEl ? tempMailApiKeyEl.dataset.isSet === 'true' : false;
 
             const externalApiKeyEl = document.getElementById('settingsExternalApiKey');
             const externalApiKey = externalApiKeyEl ? externalApiKeyEl.value.trim() : '';
@@ -2119,46 +2076,7 @@ ${details}
                 }
             }
 
-            settings.temp_mail_provider = tempMailProviderRadio ? (tempMailProviderRadio.value.trim() || 'legacy_bridge') : 'legacy_bridge';
-            settings.temp_mail_api_base_url = tempMailApiBaseUrlEl ? tempMailApiBaseUrlEl.value.trim() : '';
-            settings.temp_mail_default_domain = tempMailDefaultDomainEl ? tempMailDefaultDomainEl.value.trim() : '';
-
-            if (tempMailDomainsEl) {
-                const rawDomains = tempMailDomainsEl.value.trim();
-                if (rawDomains) {
-                    try {
-                        settings.temp_mail_domains = JSON.parse(rawDomains);
-                    } catch (error) {
-                        showToast(translateAppTextLocal('临时邮箱域名配置必须是合法 JSON'), 'error');
-                        return;
-                    }
-                } else {
-                    settings.temp_mail_domains = [];
-                }
-            }
-
-            if (tempMailPrefixRulesEl) {
-                const rawPrefixRules = tempMailPrefixRulesEl.value.trim();
-                if (rawPrefixRules) {
-                    try {
-                        settings.temp_mail_prefix_rules = JSON.parse(rawPrefixRules);
-                    } catch (error) {
-                        showToast(translateAppTextLocal('临时邮箱前缀规则必须是合法 JSON'), 'error');
-                        return;
-                    }
-                } else {
-                    settings.temp_mail_prefix_rules = {
-                        min_length: 1,
-                        max_length: 32,
-                        pattern: '^[a-z0-9][a-z0-9._-]*$'
-                    };
-                }
-            }
-
-            // 临时邮箱 API Key：仅当用户真实输入时才覆盖（避免把脱敏占位符写回 DB）
-            if (!(tempMailApiKeyIsSet && tempMailApiKey && tempMailApiKey === tempMailApiKeyMasked)) {
-                settings.temp_mail_api_key = tempMailApiKey;
-            }
+            settings.temp_mail_provider = tempMailProviderRadio ? (tempMailProviderRadio.value.trim() || 'cloudflare_temp_mail') : 'cloudflare_temp_mail';
 
             // CF Worker 独立配置
             const cfWorkerBaseUrlEl = document.getElementById('settingsCfWorkerBaseUrl');
@@ -2677,7 +2595,7 @@ ${details}
                 });
                 const data = await resp.json();
                 if (data.success) {
-                    // v0.3: 同步成功后更新 CF Worker 独立域名只读字段（不覆盖 GPTMail 的 temp_mail_* 字段）
+                    // 同步成功后更新 CF Worker 域名只读字段
                     updateCfWorkerReadonlyFields(data);
                     const msg = data.message || `已同步 ${(data.domains || []).length} 个域名`;
                     showToast(msg, 'success');
@@ -2742,54 +2660,26 @@ ${details}
             const settings = {};
 
             if (tabName === 'temp-mail') {
-                const provider = document.querySelector('input[name="tempMailProvider"]:checked')?.value || 'legacy_bridge';
+                const provider = document.querySelector('input[name="tempMailProvider"]:checked')?.value || 'cloudflare_temp_mail';
                 settings.temp_mail_provider = provider;
 
-                if (provider === 'legacy_bridge') {
-                    const baseUrlEl = document.getElementById('settingsTempMailApiBaseUrl');
-                    if (baseUrlEl) settings.temp_mail_api_base_url = baseUrlEl.value.trim();
+                // CF Worker 面板字段（只读域名字段不写入）
+                const cfBaseUrlEl = document.getElementById('settingsCfWorkerBaseUrl');
+                if (cfBaseUrlEl) settings.cf_worker_base_url = cfBaseUrlEl.value.trim();
 
-                    const apiKeyEl = document.getElementById('settingsTempMailApiKey');
-                    if (apiKeyEl) {
-                        const val = apiKeyEl.value.trim();
-                        const masked = apiKeyEl.dataset.maskedValue || '';
-                        const isSet = apiKeyEl.dataset.isSet === 'true';
-                        if (!(isSet && val && val === masked)) {
-                            settings.temp_mail_api_key = val;
-                        }
+                const cfAdminKeyEl = document.getElementById('settingsCfWorkerAdminKey');
+                if (cfAdminKeyEl) {
+                    const val = cfAdminKeyEl.value.trim();
+                    const masked = cfAdminKeyEl.dataset.maskedValue || '';
+                    const isSet = cfAdminKeyEl.dataset.isSet === 'true';
+                    if (!(isSet && val && val === masked)) {
+                        settings.cf_worker_admin_key = val;
                     }
+                }
 
-                    const defaultDomainEl = document.getElementById('settingsTempMailDefaultDomain');
-                    if (defaultDomainEl) settings.temp_mail_default_domain = defaultDomainEl.value.trim();
-
-                    const domainsEl = document.getElementById('settingsTempMailDomains');
-                    if (domainsEl && domainsEl.value.trim()) {
-                        try { settings.temp_mail_domains = JSON.parse(domainsEl.value.trim()); } catch (_) {}
-                    }
-
-                    const prefixRulesEl = document.getElementById('settingsTempMailPrefixRules');
-                    if (prefixRulesEl && prefixRulesEl.value.trim()) {
-                        try { settings.temp_mail_prefix_rules = JSON.parse(prefixRulesEl.value.trim()); } catch (_) {}
-                    }
-                } else {
-                    // CF Worker 面板字段（只读域名字段不写入）
-                    const cfBaseUrlEl = document.getElementById('settingsCfWorkerBaseUrl');
-                    if (cfBaseUrlEl) settings.cf_worker_base_url = cfBaseUrlEl.value.trim();
-
-                    const cfAdminKeyEl = document.getElementById('settingsCfWorkerAdminKey');
-                    if (cfAdminKeyEl) {
-                        const val = cfAdminKeyEl.value.trim();
-                        const masked = cfAdminKeyEl.dataset.maskedValue || '';
-                        const isSet = cfAdminKeyEl.dataset.isSet === 'true';
-                        if (!(isSet && val && val === masked)) {
-                            settings.cf_worker_admin_key = val;
-                        }
-                    }
-
-                    const cfPrefixRulesEl = document.getElementById('settingsCfWorkerPrefixRules');
-                    if (cfPrefixRulesEl && cfPrefixRulesEl.value.trim()) {
-                        try { settings.cf_worker_prefix_rules = JSON.parse(cfPrefixRulesEl.value.trim()); } catch (_) {}
-                    }
+                const cfPrefixRulesEl = document.getElementById('settingsCfWorkerPrefixRules');
+                if (cfPrefixRulesEl && cfPrefixRulesEl.value.trim()) {
+                    try { settings.cf_worker_prefix_rules = JSON.parse(cfPrefixRulesEl.value.trim()); } catch (_) {}
                 }
             } else if (tabName === 'api-security') {
                 const externalApiKeyEl = document.getElementById('settingsExternalApiKey');
@@ -2949,21 +2839,11 @@ ${details}
 
         // Provider 切换面板显隐
         function onTempMailProviderChange(provider) {
-            const gptmailPanel = document.getElementById('gptmailConfigPanel');
             const cfWorkerPanel = document.getElementById('cfWorkerConfigPanel');
             const pluginPanel = document.getElementById('pluginProviderConfigPanel');
             const pluginManager = typeof window !== 'undefined' && window.PluginManager ? window.PluginManager : null;
 
-            if (provider === 'legacy_bridge') {
-                if (gptmailPanel) gptmailPanel.style.display = 'block';
-                if (cfWorkerPanel) cfWorkerPanel.style.display = 'none';
-                if (pluginManager && typeof pluginManager.hideProviderConfig === 'function') {
-                    pluginManager.hideProviderConfig();
-                } else if (pluginPanel) {
-                    pluginPanel.style.display = 'none';
-                }
-            } else if (provider === 'cloudflare_temp_mail') {
-                if (gptmailPanel) gptmailPanel.style.display = 'none';
+            if (!provider || provider === 'cloudflare_temp_mail') {
                 if (cfWorkerPanel) cfWorkerPanel.style.display = 'block';
                 if (pluginManager && typeof pluginManager.hideProviderConfig === 'function') {
                     pluginManager.hideProviderConfig();
@@ -2971,7 +2851,6 @@ ${details}
                     pluginPanel.style.display = 'none';
                 }
             } else {
-                if (gptmailPanel) gptmailPanel.style.display = 'none';
                 if (cfWorkerPanel) cfWorkerPanel.style.display = 'none';
                 if (pluginPanel) pluginPanel.style.display = 'block';
                 if (pluginManager && typeof pluginManager.showProviderConfig === 'function') {

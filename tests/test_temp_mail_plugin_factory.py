@@ -30,23 +30,20 @@ class TestPluginFactory(unittest.TestCase):
             self.assertIsInstance(provider, CloudflareTempMailProvider)
 
     # B-FAC-02
-    def test_factory_returns_custom_provider(self):
-        """查询 GPTMail provider 返回 CustomTempMailProvider 实例"""
-        from outlook_web.services.temp_mail_provider_custom import CustomTempMailProvider
-        from outlook_web.services.temp_mail_provider_factory import get_temp_mail_provider
+    def test_factory_rejects_removed_legacy_custom_provider(self):
+        """已移除的旧 GPTMail provider 抛出 TEMP_MAIL_PROVIDER_INVALID"""
+        from outlook_web.services.temp_mail_provider_factory import TempMailProviderFactoryError, get_temp_mail_provider
 
         with patch("outlook_web.services.temp_mail_provider_factory.settings_repo") as mock_repo:
             mock_repo.get_temp_mail_runtime_provider_name.return_value = "custom_domain_temp_mail"
-            provider = get_temp_mail_provider("custom_domain_temp_mail")
-            self.assertIsInstance(provider, CustomTempMailProvider)
+            with self.assertRaises(TempMailProviderFactoryError) as ctx:
+                get_temp_mail_provider("custom_domain_temp_mail")
+            self.assertEqual(ctx.exception.code, "TEMP_MAIL_PROVIDER_INVALID")
 
     # B-FAC-03
     def test_factory_raises_on_unknown_provider(self):
         """查询不存在的 provider 抛出 TEMP_MAIL_PROVIDER_INVALID"""
-        from outlook_web.services.temp_mail_provider_factory import (
-            TempMailProviderFactoryError,
-            get_temp_mail_provider,
-        )
+        from outlook_web.services.temp_mail_provider_factory import TempMailProviderFactoryError, get_temp_mail_provider
 
         with patch("outlook_web.services.temp_mail_provider_factory.settings_repo") as mock_repo:
             mock_repo.get_temp_mail_runtime_provider_name.return_value = "nonexistent_provider"
@@ -57,10 +54,7 @@ class TestPluginFactory(unittest.TestCase):
     # B-FAC-04
     def test_factory_raises_on_not_configured(self):
         """未配置 provider（返回空）抛出 TEMP_MAIL_PROVIDER_NOT_CONFIGURED"""
-        from outlook_web.services.temp_mail_provider_factory import (
-            TempMailProviderFactoryError,
-            get_temp_mail_provider,
-        )
+        from outlook_web.services.temp_mail_provider_factory import TempMailProviderFactoryError, get_temp_mail_provider
 
         with patch("outlook_web.services.temp_mail_provider_factory.settings_repo") as mock_repo:
             mock_repo.get_temp_mail_runtime_provider_name.return_value = ""
@@ -95,7 +89,7 @@ class TestPluginFactory(unittest.TestCase):
             providers = get_available_providers()
             names = [p["name"] for p in providers]
             self.assertIn("cloudflare_temp_mail", names)
-            self.assertIn("custom_domain_temp_mail", names)
+            self.assertNotIn("custom_domain_temp_mail", names)
             self.assertIn("test_avail_provider", names)
         finally:
             _REGISTRY.pop("test_avail_provider", None)

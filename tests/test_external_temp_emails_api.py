@@ -25,11 +25,11 @@ class ExternalTempEmailsApiTests(unittest.TestCase):
             db.execute("DELETE FROM temp_emails WHERE email LIKE '%@ext-temp.test'")
             db.commit()
             settings_repo.set_setting("external_api_key", "contract-key")
-            settings_repo.set_setting("temp_mail_provider", "custom_domain_temp_mail")
-            settings_repo.set_setting("temp_mail_domains", "[]")
-            settings_repo.set_setting("temp_mail_default_domain", "")
+            settings_repo.set_setting("temp_mail_provider", "cloudflare_temp_mail")
+            settings_repo.set_setting("cf_worker_domains", "[]")
+            settings_repo.set_setting("cf_worker_default_domain", "")
             settings_repo.set_setting(
-                "temp_mail_prefix_rules",
+                "cf_worker_prefix_rules",
                 '{"min_length":1,"max_length":32,"pattern":"^[a-z0-9][a-z0-9._-]*$"}',
             )
 
@@ -40,7 +40,19 @@ class ExternalTempEmailsApiTests(unittest.TestCase):
     def test_apply_endpoint_returns_hidden_task_mailbox_and_persists_record(self):
         client = self.app.test_client()
 
-        with patch("outlook_web.services.gptmail.generate_temp_email", return_value=("demo123@ext-temp.test", None)):
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.create_mailbox",
+            return_value={
+                "success": True,
+                "email": "demo123@ext-temp.test",
+                "provider_name": "cloudflare_temp_mail",
+                "meta": {
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-ext-temp-1",
+                    "provider_mailbox_id": "1",
+                },
+            },
+        ):
             resp = client.post(
                 "/api/external/temp-emails/apply",
                 headers=self._headers(),

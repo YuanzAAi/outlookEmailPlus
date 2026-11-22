@@ -35,11 +35,10 @@ VALID_ACCOUNT_SCOPES = {"all", "regular", "temp"}
 CF_DELETE_ON_RESULTS = {"success", "credential_invalid"}
 
 # 支持的 provider 白名单（空字符串视为 None，不做校验）
-VALID_PROVIDERS = set(MAIL_PROVIDERS) | {"imap", "gptmail", "cloudflare_temp_mail"}
+VALID_PROVIDERS = set(MAIL_PROVIDERS) | {"imap", "cloudflare_temp_mail"}
 
 # 这些 provider（含未指定）在 accounts 池无命中时，回退到 temp_emails 临时邮箱池领取。
-# custom/gptmail 对应「通用 API (GPTMail)」临时邮箱；None 表示不限 provider。
-_TEMP_ELIGIBLE_PROVIDERS = {None, "custom", "gptmail", "cloudflare_temp_mail"}
+_TEMP_ELIGIBLE_PROVIDERS = {None, "custom", "cloudflare_temp_mail"}
 
 
 def _validate_provider(provider: Optional[str]) -> Optional[str]:
@@ -233,7 +232,7 @@ def claim_random(
         if account is not None:
             return account
 
-        # accounts 池无命中：对临时邮箱类 provider（custom/gptmail/未指定）回退到 temp_emails 池领取
+        # accounts 池无命中：对临时邮箱类 provider 回退到 temp_emails 池领取
         if account_scope != "regular" and provider in _TEMP_ELIGIBLE_PROVIDERS:
             try:
                 temp_account = pool_repo.claim_temp_mailbox_atomic(
@@ -572,11 +571,8 @@ def _option_type(value: object, *, temp: bool = False) -> str:
 
 
 def _domain_option_entries(conn) -> tuple[list[dict], str]:
-    raw_entries = settings_repo.get_cf_worker_domains() or settings_repo.get_temp_mail_domains() or []
-    default_domain = (
-        settings_repo.get_cf_worker_default_domain().strip()
-        or settings_repo.get_temp_mail_default_domain().strip()
-    )
+    raw_entries = settings_repo.get_cf_worker_domains() or []
+    default_domain = settings_repo.get_cf_worker_default_domain().strip()
     domains: list[dict] = []
     seen: set[str] = set()
     for item in raw_entries:
@@ -619,7 +615,9 @@ def get_pool_options(*, allowed_emails: Iterable[str] | None = None) -> dict:
     allowed = _normalize_allowed_emails(allowed_emails)
     conn = create_sqlite_connection()
     try:
-        group_rows = conn.execute("SELECT id, name FROM groups ORDER BY CASE WHEN name = '临时邮箱' THEN 0 ELSE 1 END, id").fetchall()
+        group_rows = conn.execute(
+            "SELECT id, name FROM groups ORDER BY CASE WHEN name = '临时邮箱' THEN 0 ELSE 1 END, id"
+        ).fetchall()
         groups: dict[int, dict] = {
             int(row["id"]): {"id": int(row["id"]), "name": str(row["name"] or ""), "types": {}, "available": 0}
             for row in group_rows
@@ -672,7 +670,9 @@ def get_pool_options(*, allowed_emails: Iterable[str] | None = None) -> dict:
             types = sorted(group["types"].values(), key=lambda item: item["value"])
             for item in types:
                 type_totals[item["value"]] = type_totals.get(item["value"], 0) + int(item["available"])
-            normalized_groups.append({"id": group["id"], "name": group["name"], "available": group["available"], "types": types})
+            normalized_groups.append(
+                {"id": group["id"], "name": group["name"], "available": group["available"], "types": types}
+            )
         domains, default_domain = _domain_option_entries(conn)
         return {
             "groups": normalized_groups,

@@ -85,7 +85,7 @@ class TempMailMailboxModelTests(unittest.TestCase):
                 email_addr="legacy@mailbox-model.test",
                 mailbox_type="user",
                 visible_in_ui=True,
-                source="legacy_gptmail",
+                source="custom_domain_temp_mail",
             )
             temp_emails_repo.create_temp_email(
                 email_addr="task@mailbox-model.test",
@@ -102,8 +102,8 @@ class TempMailMailboxModelTests(unittest.TestCase):
             legacy = temp_emails_repo.get_temp_email_by_address("legacy@mailbox-model.test", view="descriptor")
             task = temp_emails_repo.get_temp_email_by_address("task@mailbox-model.test", view="descriptor")
 
-        self.assertEqual(legacy["provider_name"], "legacy_bridge")
-        self.assertEqual(legacy["meta"]["provider_debug"]["bridge"], "gptmail")
+        self.assertEqual(legacy["provider_name"], "cloudflare_temp_mail")
+        self.assertEqual(legacy["meta"]["provider_debug"], {})
         self.assertEqual(task["mailbox_type"], "task")
         self.assertFalse(task["visible_in_ui"])
         self.assertEqual(task["task_token"], "tmptask_model")

@@ -34,13 +34,12 @@ class TempMailTargetContractTests(unittest.TestCase):
             db.execute("DELETE FROM temp_emails WHERE email LIKE '%@test.example'")
             db.commit()
             settings_repo.set_setting("external_api_key", "contract-key")
-            settings_repo.set_setting("temp_mail_provider", "custom_domain_temp_mail")
-            settings_repo.set_setting("temp_mail_api_base_url", "")
-            settings_repo.set_setting("temp_mail_api_key", "")
-            settings_repo.set_setting("gptmail_api_key", "")
-            settings_repo.set_setting("temp_mail_domains", "[]")
-            settings_repo.set_setting("temp_mail_default_domain", "")
-            settings_repo.set_setting("temp_mail_prefix_rules", "{}")
+            settings_repo.set_setting("temp_mail_provider", "cloudflare_temp_mail")
+            settings_repo.set_setting("cf_worker_base_url", "")
+            settings_repo.set_setting("cf_worker_admin_key", "")
+            settings_repo.set_setting("cf_worker_domains", "[]")
+            settings_repo.set_setting("cf_worker_default_domain", "")
+            settings_repo.set_setting("cf_worker_prefix_rules", "{}")
 
     def _login(self, client):
         resp = client.post("/login", json={"password": "testpass123"})
@@ -71,6 +70,11 @@ class TempMailTargetContractTests(unittest.TestCase):
                 mailbox_type="user",
                 visible_in_ui=True,
                 source="custom_domain_temp_mail",
+                meta={
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-target-contract",
+                    "provider_mailbox_id": "1",
+                },
             )
             temp_emails_repo.save_temp_email_messages(
                 email_addr,
@@ -86,14 +90,14 @@ class TempMailTargetContractTests(unittest.TestCase):
                 ],
             )
 
-    def _gptmail_message_side_effect(
+    def _provider_message(
         self,
         content: str,
         *,
         message_id: str = "msg-1",
         subject: str = "Verify your account",
-    ) -> list[dict[str, object]]:
-        message = {
+    ) -> dict[str, object]:
+        return {
             "id": message_id,
             "from_address": "noreply@example.com",
             "subject": subject,
@@ -101,10 +105,6 @@ class TempMailTargetContractTests(unittest.TestCase):
             "html_content": "",
             "timestamp": 1711111111,
         }
-        return [
-            {"success": True, "data": {"emails": [message]}},
-            {"success": True, "data": message},
-        ]
 
     def test_temp_email_options_endpoint_returns_domain_and_prefix_rules(self):
         client = self.app.test_client()
@@ -121,61 +121,21 @@ class TempMailTargetContractTests(unittest.TestCase):
         self.assertIn("prefix_rules", data["options"])
 
     def test_temp_email_extract_verification_endpoint_returns_code_and_link(self):
-        with self.app.app_context():
-            from outlook_web.repositories import temp_emails as temp_emails_repo
-
-            temp_emails_repo.create_temp_email(
-                email_addr="demo123@test.example",
-                mailbox_type="user",
-                visible_in_ui=True,
-                source="custom_domain_temp_mail",
-            )
-            temp_emails_repo.save_temp_email_messages(
-                "demo123@test.example",
-                [
-                    {
-                        "id": "msg-1",
-                        "from_address": "noreply@example.com",
-                        "subject": "Verify your account",
-                        "content": "Code: 123456 https://verify.example/link",
-                        "html_content": "",
-                        "timestamp": 1711111111,
-                    }
-                ],
-            )
+        content = "Code: 123456 https://verify.example/link"
+        self._create_temp_mail_message("demo123@test.example", content)
+        sample_msg = self._provider_message(content)
 
         client = self.app.test_client()
         self._login(client)
-        with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            side_effect=[
-                {
-                    "success": True,
-                    "data": {
-                        "emails": [
-                            {
-                                "id": "msg-1",
-                                "from_address": "noreply@example.com",
-                                "subject": "Verify your account",
-                                "content": "Code: 123456 https://verify.example/link",
-                                "html_content": "",
-                                "timestamp": 1711111111,
-                            }
-                        ]
-                    },
-                },
-                {
-                    "success": True,
-                    "data": {
-                        "id": "msg-1",
-                        "from_address": "noreply@example.com",
-                        "subject": "Verify your account",
-                        "content": "Code: 123456 https://verify.example/link",
-                        "html_content": "",
-                        "timestamp": 1711111111,
-                    },
-                },
-            ],
+        with (
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+                return_value=[sample_msg],
+            ),
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+                return_value=sample_msg,
+            ),
         ):
             resp = client.get("/api/temp-emails/demo123@test.example/extract-verification")
 
@@ -190,12 +150,19 @@ class TempMailTargetContractTests(unittest.TestCase):
     def test_temp_email_verification_field_code_returns_code_only(self):
         content = "Code: 123456 https://verify.example/link"
         self._create_temp_mail_message("codeonly@test.example", content)
+        sample_msg = self._provider_message(content)
 
         client = self.app.test_client()
         self._login(client)
-        with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            side_effect=self._gptmail_message_side_effect(content),
+        with (
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+                return_value=[sample_msg],
+            ),
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+                return_value=sample_msg,
+            ),
         ):
             resp = client.get(
                 "/api/temp-emails/codeonly@test.example/verification?field=code&code_length=6-6&code_source=content"
@@ -212,12 +179,19 @@ class TempMailTargetContractTests(unittest.TestCase):
     def test_temp_email_verification_field_code_404s_for_link_only_message(self):
         content = "Use this verification link: https://verify.example/link"
         self._create_temp_mail_message("linkonly@test.example", content)
+        sample_msg = self._provider_message(content)
 
         client = self.app.test_client()
         self._login(client)
-        with patch(
-            "outlook_web.services.gptmail.gptmail_request",
-            side_effect=self._gptmail_message_side_effect(content),
+        with (
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.list_messages",
+                return_value=[sample_msg],
+            ),
+            patch(
+                "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
+                return_value=sample_msg,
+            ),
         ):
             resp = client.get("/api/temp-emails/linkonly@test.example/verification?field=code&code_source=content")
 
@@ -228,7 +202,19 @@ class TempMailTargetContractTests(unittest.TestCase):
     def test_external_apply_endpoint_returns_hidden_task_mailbox(self):
         client = self.app.test_client()
 
-        with patch("outlook_web.services.gptmail.generate_temp_email", return_value=("demo123@test.example", None)):
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.create_mailbox",
+            return_value={
+                "success": True,
+                "email": "demo123@test.example",
+                "provider_name": "cloudflare_temp_mail",
+                "meta": {
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-task-apply",
+                    "provider_mailbox_id": "2",
+                },
+            },
+        ):
             resp = client.post(
                 "/api/external/temp-emails/apply",
                 headers={"X-API-Key": "contract-key"},
@@ -348,16 +334,16 @@ class TempMailTargetContractTests(unittest.TestCase):
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            settings_repo.set_setting("temp_mail_provider", "custom_domain_temp_mail")
-            settings_repo.set_setting("temp_mail_api_base_url", "https://temp.example")
-            settings_repo.set_setting("temp_mail_api_key", "temp-mail-secret")
+            settings_repo.set_setting("temp_mail_provider", "cloudflare_temp_mail")
+            settings_repo.set_setting("cf_worker_base_url", "https://temp.example")
+            settings_repo.set_setting("cf_worker_admin_key", "cf-admin-secret")
             settings_repo.set_setting(
-                "temp_mail_domains",
+                "cf_worker_domains",
                 '[{"name":"mail.example.com","enabled":true},{"name":"temp.example.net","enabled":true}]',
             )
-            settings_repo.set_setting("temp_mail_default_domain", "mail.example.com")
+            settings_repo.set_setting("cf_worker_default_domain", "mail.example.com")
             settings_repo.set_setting(
-                "temp_mail_prefix_rules",
+                "cf_worker_prefix_rules",
                 '{"min_length":2,"max_length":24,"pattern":"^[a-z0-9-]+$"}',
             )
 
@@ -367,23 +353,25 @@ class TempMailTargetContractTests(unittest.TestCase):
 
         self.assertEqual(resp.status_code, 200)
         settings = resp.get_json()["settings"]
-        self.assertEqual(settings["temp_mail_provider"], "custom_domain_temp_mail")
-        self.assertEqual(settings["temp_mail_api_base_url"], "https://temp.example")
-        self.assertTrue(settings["temp_mail_api_key_set"])
-        self.assertTrue(settings["temp_mail_api_key_masked"])
+        self.assertEqual(settings["temp_mail_provider"], "cloudflare_temp_mail")
+        self.assertEqual(settings["cf_worker_base_url"], "https://temp.example")
+        self.assertTrue(settings["cf_worker_admin_key_set"])
+        self.assertTrue(settings["cf_worker_admin_key_masked"])
         self.assertNotIn("gptmail_api_key_set", settings)
         self.assertNotIn("gptmail_api_key_masked", settings)
-        self.assertNotEqual(settings["temp_mail_api_key_masked"], "temp-mail-secret")
+        self.assertNotIn("temp_mail_api_key_set", settings)
+        self.assertNotIn("temp_mail_api_key_masked", settings)
+        self.assertNotEqual(settings["cf_worker_admin_key_masked"], "cf-admin-secret")
         self.assertEqual(
-            settings["temp_mail_domains"],
+            settings["cf_worker_domains"],
             [
                 {"name": "mail.example.com", "enabled": True},
                 {"name": "temp.example.net", "enabled": True},
             ],
         )
-        self.assertEqual(settings["temp_mail_default_domain"], "mail.example.com")
+        self.assertEqual(settings["cf_worker_default_domain"], "mail.example.com")
         self.assertEqual(
-            settings["temp_mail_prefix_rules"],
+            settings["cf_worker_prefix_rules"],
             {"min_length": 2, "max_length": 24, "pattern": "^[a-z0-9-]+$"},
         )
 
@@ -394,15 +382,15 @@ class TempMailTargetContractTests(unittest.TestCase):
         resp = client.put(
             "/api/settings",
             json={
-                "temp_mail_provider": "custom_domain_temp_mail",
-                "temp_mail_api_base_url": "https://bridge.example",
-                "temp_mail_api_key": "new-temp-secret",
-                "temp_mail_domains": [
+                "temp_mail_provider": "cloudflare_temp_mail",
+                "cf_worker_base_url": "https://worker.example",
+                "cf_worker_admin_key": "new-cf-secret",
+                "cf_worker_domains": [
                     {"name": "mail.example.com", "enabled": True},
                     {"name": "temp.example.net", "enabled": False},
                 ],
-                "temp_mail_default_domain": "mail.example.com",
-                "temp_mail_prefix_rules": {
+                "cf_worker_default_domain": "mail.example.com",
+                "cf_worker_prefix_rules": {
                     "min_length": 3,
                     "max_length": 18,
                     "pattern": "^[a-z][a-z0-9._-]*$",
@@ -416,20 +404,20 @@ class TempMailTargetContractTests(unittest.TestCase):
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            self.assertEqual(settings_repo.get_setting("temp_mail_provider"), "custom_domain_temp_mail")
-            self.assertEqual(settings_repo.get_setting("temp_mail_api_base_url"), "https://bridge.example")
-            self.assertEqual(settings_repo.get_setting("temp_mail_api_key"), "new-temp-secret")
-            self.assertEqual(settings_repo.get_setting("gptmail_api_key"), "new-temp-secret")
+            self.assertEqual(settings_repo.get_setting("temp_mail_provider"), "cloudflare_temp_mail")
+            self.assertEqual(settings_repo.get_setting("cf_worker_base_url"), "https://worker.example")
+            self.assertEqual(settings_repo.get_cf_worker_admin_key(), "new-cf-secret")
+            self.assertTrue(settings_repo.get_setting("cf_worker_admin_key").startswith("enc:"))
             self.assertEqual(
-                settings_repo.get_temp_mail_domains(),
+                settings_repo.get_cf_worker_domains(),
                 [
                     {"name": "mail.example.com", "enabled": True},
                     {"name": "temp.example.net", "enabled": False},
                 ],
             )
-            self.assertEqual(settings_repo.get_temp_mail_default_domain(), "mail.example.com")
+            self.assertEqual(settings_repo.get_cf_worker_default_domain(), "mail.example.com")
             self.assertEqual(
-                settings_repo.get_temp_mail_prefix_rules(),
+                settings_repo.get_cf_worker_prefix_rules(),
                 {"min_length": 3, "max_length": 18, "pattern": "^[a-z][a-z0-9._-]*$"},
             )
 
@@ -437,55 +425,46 @@ class TempMailTargetContractTests(unittest.TestCase):
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            settings_repo.set_setting("temp_mail_api_key", "keep-this-secret")
+            settings_repo.set_setting("cf_worker_admin_key", "keep-this-secret")
 
         client = self.app.test_client()
         self._login(client)
-        masked = client.get("/api/settings").get_json()["settings"]["temp_mail_api_key_masked"]
+        masked = client.get("/api/settings").get_json()["settings"]["cf_worker_admin_key_masked"]
 
-        resp = client.put("/api/settings", json={"temp_mail_api_key": masked, "temp_mail_provider": "custom_domain_temp_mail"})
+        resp = client.put(
+            "/api/settings",
+            json={"cf_worker_admin_key": masked, "temp_mail_provider": "cloudflare_temp_mail"},
+        )
         self.assertEqual(resp.status_code, 200)
 
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            self.assertEqual(settings_repo.get_setting("temp_mail_api_key"), "keep-this-secret")
+            self.assertEqual(settings_repo.get_setting("cf_worker_admin_key"), "keep-this-secret")
 
-    def test_settings_legacy_gptmail_api_key_still_reads_into_temp_contract_fields(self):
+    def test_settings_legacy_gptmail_api_key_put_is_ignored_without_polluting_cf_worker_key(self):
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            settings_repo.set_setting("temp_mail_api_key", "")
-            settings_repo.set_setting("gptmail_api_key", "legacy-only-secret")
+            settings_repo.set_setting("cf_worker_admin_key", "formal-cf-secret")
 
         client = self.app.test_client()
         self._login(client)
-        resp = client.get("/api/settings")
-
-        self.assertEqual(resp.status_code, 200)
-        settings = resp.get_json()["settings"]
-        self.assertTrue(settings["temp_mail_api_key_set"])
-        self.assertTrue(settings["temp_mail_api_key_masked"])
-        self.assertNotEqual(settings["temp_mail_api_key_masked"], "legacy-only-secret")
-
-    def test_settings_legacy_gptmail_api_key_put_does_not_reverse_pollute_temp_mail_api_key(self):
-        with self.app.app_context():
-            from outlook_web.repositories import settings as settings_repo
-
-            settings_repo.set_setting("temp_mail_api_key", "formal-secret")
-            settings_repo.set_setting("gptmail_api_key", "legacy-secret")
-
-        client = self.app.test_client()
-        self._login(client)
-        resp = client.put("/api/settings", json={"gptmail_api_key": "legacy-updated"})
+        resp = client.put(
+            "/api/settings",
+            json={
+                "temp_mail_provider": "cloudflare_temp_mail",
+                "gptmail_api_key": "legacy-updated",
+                "temp_mail_api_key": "legacy-temp-key",
+            },
+        )
 
         self.assertEqual(resp.status_code, 200)
 
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            self.assertEqual(settings_repo.get_setting("temp_mail_api_key"), "formal-secret")
-            self.assertEqual(settings_repo.get_setting("gptmail_api_key"), "legacy-updated")
+            self.assertEqual(settings_repo.get_cf_worker_admin_key(), "formal-cf-secret")
 
     def test_temp_emails_schema_supports_visibility_and_task_ownership_fields(self):
         with self.app.app_context():
@@ -541,7 +520,9 @@ class TempMailTargetContractTests(unittest.TestCase):
         index_html = self._get_text(client, "/")
 
         self.assertNotIn("gptmail_api_key", index_html)
-        self.assertIn("旧版临时邮箱 API Key 字段", index_html)
+        self.assertNotIn("gptmailConfigPanel", index_html)
+        self.assertNotIn("legacy_bridge", index_html)
+        self.assertNotIn("GPTMail", index_html)
 
     def test_temp_email_frontend_uses_temp_email_extract_endpoint(self):
         client = self.app.test_client()

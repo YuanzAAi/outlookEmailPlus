@@ -36,8 +36,8 @@ class TempMailFrontendContractTest(unittest.TestCase):
             "outlook_web.services.temp_mail_service.get_available_providers",
             return_value=[
                 {
-                    "name": "custom_domain_temp_mail",
-                    "label": "通用 API (GPTMail)",
+                    "name": "cloudflare_temp_mail",
+                    "label": "Cloudflare Temp Mail",
                     "version": "1.0.0",
                 },
                 {
@@ -48,7 +48,7 @@ class TempMailFrontendContractTest(unittest.TestCase):
             ],
         ), patch(
             "outlook_web.services.temp_mail_service.settings_repo.get_temp_mail_runtime_provider_name",
-            return_value="custom_domain_temp_mail",
+            return_value="cloudflare_temp_mail",
         ):
             return TempMailService(provider=provider).get_options(provider_name="plugin_demo")
 
@@ -78,7 +78,7 @@ class TempMailFrontendContractTest(unittest.TestCase):
         domains = [{"name": "mail.example.test", "enabled": True}]
         with patch(
             "outlook_web.services.temp_mail_service.settings_repo.get_temp_mail_runtime_provider_name",
-            return_value="custom_domain_temp_mail",
+            return_value="cloudflare_temp_mail",
         ), patch.object(provider, "_base_url", return_value="https://mail.example.test"), patch.object(
             provider, "_admin_key", return_value=""
         ), patch(
@@ -90,26 +90,17 @@ class TempMailFrontendContractTest(unittest.TestCase):
         ), patch(
             "outlook_web.services.temp_mail_provider_cf.settings_repo.get_cf_worker_prefix_rules",
             return_value={},
-        ), patch(
-            "outlook_web.services.temp_mail_provider_cf.settings_repo.get_temp_mail_domains",
-            return_value=[],
-        ), patch(
-            "outlook_web.services.temp_mail_provider_cf.settings_repo.get_temp_mail_default_domain",
-            return_value="",
-        ), patch(
-            "outlook_web.services.temp_mail_provider_cf.settings_repo.get_temp_mail_prefix_rules",
-            return_value={},
         ):
             options = TempMailService(provider=provider).get_options()
 
         self.assertFalse(options["configured"])
         self.assertEqual(options["status"], "not_configured")
 
-    def test_legacy_mailbox_dto_is_safe_and_keeps_compatibility_metadata(self):
+    def test_mailbox_public_dto_is_safe_and_uses_native_cloudflare_metadata(self):
         dto = temp_emails_repo.build_temp_mailbox_public_dto(
             {
-                "email": "legacy@example.test",
-                "source": temp_emails_repo.LEGACY_TEMP_MAIL_SOURCE,
+                "email": "native@example.test",
+                "source": temp_emails_repo.DEFAULT_TEMP_MAIL_SOURCE,
                 "mailbox_type": "user",
                 "visible_in_ui": 1,
                 "status": "active",
@@ -117,8 +108,8 @@ class TempMailFrontendContractTest(unittest.TestCase):
             }
         )
 
-        self.assertEqual(dto["provider_name"], temp_emails_repo.LEGACY_TEMP_MAIL_PROVIDER_NAME)
-        self.assertEqual(dto["compatibility_mode"], "legacy")
+        self.assertEqual(dto["provider_name"], temp_emails_repo.DEFAULT_TEMP_MAIL_PROVIDER_NAME)
+        self.assertEqual(dto["compatibility_mode"], "native")
         self.assertEqual(dto["read_capability"], temp_emails_repo.TEMP_MAIL_READ_CAPABILITY)
         self.assertIn("clear_messages", dto["provider_capabilities"])
         self.assertNotIn("provider_jwt", str(dto))

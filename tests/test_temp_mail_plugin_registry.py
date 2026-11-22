@@ -228,7 +228,7 @@ class TestPluginRegistry(unittest.TestCase):
         from outlook_web.services.temp_mail_provider_base import _REGISTRY
 
         self.assertIn("cloudflare_temp_mail", _REGISTRY)
-        self.assertIn("custom_domain_temp_mail", _REGISTRY)
+        self.assertNotIn("custom_domain_temp_mail", _REGISTRY)
 
 
 if __name__ == "__main__":

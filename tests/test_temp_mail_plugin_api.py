@@ -406,7 +406,7 @@ class TestPluginAPI(unittest.TestCase):
 
         self._client.post("/api/system/reload-plugins")
         self.assertIn("cloudflare_temp_mail", _REGISTRY)
-        self.assertIn("custom_domain_temp_mail", _REGISTRY)
+        self.assertNotIn("custom_domain_temp_mail", _REGISTRY)
 
 
 if __name__ == "__main__":

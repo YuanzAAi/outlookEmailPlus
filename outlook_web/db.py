@@ -80,7 +80,6 @@ def init_db(database_path: Optional[str] = None):
     """初始化数据库（含升级记录与可验证状态）"""
     path = database_path or config.get_database_path()
     login_password_default = config.get_login_password_default()
-    temp_mail_api_key_default = config.get_temp_mail_api_key_default()
 
     db_existed = False
     try:
@@ -550,7 +549,7 @@ def init_db(database_path: Optional[str] = None):
             """)
         cursor.execute("UPDATE temp_emails SET mailbox_type = 'user' WHERE mailbox_type IS NULL OR TRIM(mailbox_type) = ''")
         cursor.execute("UPDATE temp_emails SET visible_in_ui = 1 WHERE visible_in_ui IS NULL")
-        cursor.execute("UPDATE temp_emails SET source = 'legacy_gptmail' WHERE source IS NULL OR TRIM(source) = ''")
+        cursor.execute("UPDATE temp_emails SET source = 'custom_domain_temp_mail' WHERE source IS NULL OR TRIM(source) = ''")
         cursor.execute("""
             UPDATE temp_emails
             SET prefix = substr(email, 1, instr(email, '@') - 1)
@@ -658,45 +657,29 @@ def init_db(database_path: Optional[str] = None):
                 (hashed_password,),
             )
 
-        cursor.execute(
-            """
-            INSERT OR IGNORE INTO settings (key, value)
-            VALUES ('gptmail_api_key', ?)
-            """,
-            (temp_mail_api_key_default,),
-        )
         cursor.execute("""
             INSERT OR IGNORE INTO settings (key, value)
-            VALUES ('temp_mail_provider', 'custom_domain_temp_mail')
-            """)
-        cursor.execute(
-            """
-            INSERT OR IGNORE INTO settings (key, value)
-            VALUES ('temp_mail_api_base_url', ?)
-            """,
-            (config.get_temp_mail_base_url(),),
-        )
-        cursor.execute(
-            """
-            INSERT OR IGNORE INTO settings (key, value)
-            VALUES ('temp_mail_api_key', ?)
-            """,
-            (temp_mail_api_key_default,),
-        )
-        cursor.execute("""
-            INSERT OR IGNORE INTO settings (key, value)
-            VALUES ('temp_mail_domains', '[]')
+            VALUES ('temp_mail_provider', 'cloudflare_temp_mail')
             """)
         cursor.execute("""
-            INSERT OR IGNORE INTO settings (key, value)
-            VALUES ('temp_mail_default_domain', '')
+            UPDATE settings
+            SET value = 'cloudflare_temp_mail'
+            WHERE key = 'temp_mail_provider'
+              AND LOWER(TRIM(value)) IN ('custom_domain_temp_mail', 'legacy_bridge', 'legacy_gptmail', 'gptmail')
             """)
         cursor.execute("""
-            INSERT OR IGNORE INTO settings (key, value)
-            VALUES ('temp_mail_prefix_rules', '{"min_length":1,"max_length":32,"pattern":"^[a-z0-9][a-z0-9._-]*$"}')
+            DELETE FROM settings
+            WHERE key IN (
+                'gptmail_api_key',
+                'temp_mail_api_base_url',
+                'temp_mail_api_key',
+                'temp_mail_domains',
+                'temp_mail_default_domain',
+                'temp_mail_prefix_rules'
+            )
             """)
 
-        # v0.3: 设置页面 Tab 重构 — CF Worker 独立域名 key
+        # CF Worker 域名与前缀规则默认配置
         cursor.execute("""
             INSERT OR IGNORE INTO settings (key, value)
             VALUES ('cf_worker_domains', '[]')

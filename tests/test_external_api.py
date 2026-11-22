@@ -959,7 +959,8 @@ class ExternalApiRegressionTests(ExternalApiBaseTest):
         data = resp.get_json()
         self.assertTrue(data.get("success"))
         self.assertIn("refresh_interval_days", data.get("settings", {}))
-        self.assertIn("temp_mail_api_key_set", data.get("settings", {}))
+        self.assertIn("cf_worker_admin_key_set", data.get("settings", {}))
+        self.assertNotIn("temp_mail_api_key_set", data.get("settings", {}))
         self.assertNotIn("gptmail_api_key_set", data.get("settings", {}))
 
 
@@ -2296,18 +2297,16 @@ class ExternalApiRegressionExtendedTests(ExternalApiBaseTest):
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            settings_repo.set_setting("temp_mail_api_key", "temp-mail-secret")
-            settings_repo.set_setting("gptmail_api_key", "legacy-secret")
+            settings_repo.set_setting("cf_worker_admin_key", "cf-admin-secret")
 
-        resp = client.put("/api/settings", json={"gptmail_api_key": ""})
+        resp = client.put("/api/settings", json={"cf_worker_admin_key": "", "gptmail_api_key": ""})
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.get_json().get("success"))
 
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo
 
-            self.assertEqual(settings_repo.get_setting("temp_mail_api_key"), "temp-mail-secret")
-            self.assertEqual(settings_repo.get_setting("gptmail_api_key"), "legacy-secret")
+            self.assertEqual(settings_repo.get_setting("cf_worker_admin_key"), "cf-admin-secret")
 
 
 # ---------------------------------------------------------------------------

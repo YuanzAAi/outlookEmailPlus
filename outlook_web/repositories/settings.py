@@ -7,10 +7,8 @@ from outlook_web import config
 from outlook_web.db import create_sqlite_connection, get_db
 from outlook_web.security.crypto import decrypt_data
 
-DEFAULT_TEMP_MAIL_PROVIDER = "custom_domain_temp_mail"
-LEGACY_TEMP_MAIL_PROVIDER = "legacy_bridge"
 CLOUDFLARE_TEMP_MAIL_PROVIDER = "cloudflare_temp_mail"
-LEGACY_TEMP_MAIL_PROVIDER_NAMES = {"legacy_bridge", "legacy_gptmail", "gptmail"}
+DEFAULT_TEMP_MAIL_PROVIDER = CLOUDFLARE_TEMP_MAIL_PROVIDER
 
 
 def get_setting(key: str, default: str = "") -> str:
@@ -85,33 +83,10 @@ def get_login_password() -> str:
     return password if password else config.get_login_password_default()
 
 
-def get_legacy_gptmail_api_key() -> str:
-    """兼容读取 legacy gptmail_api_key。"""
-    return get_setting("gptmail_api_key")
-
-
-def get_temp_mail_api_key() -> str:
-    """获取正式临时邮箱 API Key，并兼容 legacy gptmail_api_key 回退。"""
-    api_key = get_setting("temp_mail_api_key")
-    if api_key:
-        return api_key
-    legacy_api_key = get_legacy_gptmail_api_key()
-    if legacy_api_key:
-        return legacy_api_key
-    return config.get_temp_mail_api_key_default()
-
-
-def get_gptmail_api_key() -> str:
-    """legacy bridge 兼容入口。"""
-    return get_temp_mail_api_key()
-
-
 def normalize_temp_mail_provider_name(value: str | None) -> str:
     normalized = str(value or "").strip()
     if not normalized:
         return DEFAULT_TEMP_MAIL_PROVIDER
-    if normalized.lower() in LEGACY_TEMP_MAIL_PROVIDER_NAMES:
-        return LEGACY_TEMP_MAIL_PROVIDER
     return normalized
 
 
@@ -142,13 +117,8 @@ def get_temp_mail_runtime_provider_name(provider_name: str | None = None) -> str
     return get_temp_mail_provider()
 
 
-def get_temp_mail_api_base_url() -> str:
-    base_url = get_setting("temp_mail_api_base_url")
-    return base_url if base_url else config.get_temp_mail_base_url()
-
-
 def get_cf_worker_base_url() -> str:
-    """获取 Cloudflare Temp Email Worker 独立部署地址（与 GPTMail 设置完全隔离）。"""
+    """获取 Cloudflare Temp Email Worker 部署地址。"""
     return get_setting("cf_worker_base_url", "").strip()
 
 
@@ -162,28 +132,6 @@ def get_cf_worker_admin_key() -> str:
     except Exception:
         # 兼容历史明文值：解密失败时直接返回明文
         return value
-
-
-def get_temp_mail_domains() -> list[dict[str, Any]]:
-    raw = get_setting("temp_mail_domains", "[]")
-    try:
-        value = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return []
-    return value if isinstance(value, list) else []
-
-
-def get_temp_mail_default_domain() -> str:
-    return get_setting("temp_mail_default_domain", "").strip()
-
-
-def get_temp_mail_prefix_rules() -> dict[str, Any]:
-    raw = get_setting("temp_mail_prefix_rules", "{}")
-    try:
-        value = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 def get_cf_worker_domains() -> list[dict[str, Any]]:

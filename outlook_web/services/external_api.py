@@ -1408,6 +1408,28 @@ def _run_outlook_memory_verification_extract(
     return result, str(result.get("_log_channel") or "unknown"), bool(result.get("_log_used_ai"))
 
 
+def _maybe_enhance_verification_with_ai(
+    *,
+    email_obj: Dict[str, Any],
+    extracted: Dict[str, Any],
+    resolved_policy: Dict[str, Any],
+    code_source: str,
+) -> Dict[str, Any]:
+    gated_preview = apply_confidence_gate(extracted, enforce_mutual_exclusion=False)
+    if not extracted.get("verification_code") and not verification_channel_service._has_verification_signal(
+        email_obj, gated_preview
+    ):
+        return extracted
+    return enhance_verification_with_ai_fallback(
+        email=email_obj,
+        extracted=extracted,
+        code_regex=resolved_policy.get("code_regex"),
+        code_length=resolved_policy.get("code_length"),
+        code_source=code_source,
+        enforce_mutual_exclusion=False,
+    )
+
+
 def _run_generic_verification_extract(
     *,
     email_addr: str,
@@ -1459,13 +1481,11 @@ def _run_generic_verification_extract(
         code_source=code_source,
         enforce_mutual_exclusion=False,
     )
-    extracted = enhance_verification_with_ai_fallback(
-        email=email_obj,
+    extracted = _maybe_enhance_verification_with_ai(
+        email_obj=email_obj,
         extracted=extracted,
-        code_regex=resolved_policy.get("code_regex"),
-        code_length=resolved_policy.get("code_length"),
+        resolved_policy=resolved_policy,
         code_source=code_source,
-        enforce_mutual_exclusion=False,
     )
     extracted = apply_confidence_gate(extracted, enforce_mutual_exclusion=False)
 

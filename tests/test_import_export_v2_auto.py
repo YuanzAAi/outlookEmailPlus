@@ -160,10 +160,19 @@ class ImportExportV2AutoTests(unittest.TestCase):
             ]
         )
 
-        # 严格导入：探测必须返回非空 list 才允许落库
+        # 严格导入：远程精确发现命中后才允许落库
         with patch(
-            "outlook_web.services.gptmail.get_temp_emails_from_api",
-            return_value=[{"id": "probe"}],
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.discover_mailbox",
+            return_value={
+                "success": True,
+                "email": temp_mail_email,
+                "provider_name": "cloudflare_temp_mail",
+                "meta": {
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_mailbox_id": "101",
+                    "provider_jwt": "jwt-101",
+                },
+            },
         ):
             resp = client.post(
                 "/api/accounts",
@@ -254,15 +263,18 @@ class ImportExportV2AutoTests(unittest.TestCase):
         requested_email = f"import_req_{unique}@temp.example"
         actual_email = f"import_real_{unique}@temp.example"
 
-        with (
-            patch(
-                "outlook_web.services.gptmail.get_temp_emails_from_api",
-                return_value=None,
-            ),
-            patch(
-                "outlook_web.services.gptmail.generate_temp_email",
-                return_value=(actual_email, None),
-            ),
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.discover_mailbox",
+            return_value={
+                "success": True,
+                "email": actual_email,
+                "provider_name": "cloudflare_temp_mail",
+                "meta": {
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_mailbox_id": "102",
+                    "provider_jwt": "jwt-102",
+                },
+            },
         ):
             resp = client.post(
                 "/api/accounts",

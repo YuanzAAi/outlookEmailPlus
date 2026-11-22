@@ -36,8 +36,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from outlook_web.repositories import settings as settings_repo
-from outlook_web.services.temp_mail_provider_base import TempMailProviderBase, register_provider
-from outlook_web.services.temp_mail_provider_custom import TempMailProviderReadError
+from outlook_web.services.temp_mail_provider_base import TempMailProviderBase, TempMailProviderReadError, register_provider
 
 logger = logging.getLogger(__name__)
 
@@ -235,9 +234,7 @@ class CloudflareTempMailProvider(TempMailProviderBase):
     - ``cf_worker_admin_key``         : CF Worker ADMIN_PASSWORDS 中的一个值
     - ``cf_worker_domains``           : CF Worker 配置的域名列表（JSON 数组）
     - ``cf_worker_default_domain``    : 默认域名
-
-    兼容：若 cf_worker_* 未配置，会回退读取旧 key：
-    - ``temp_mail_domains`` / ``temp_mail_default_domain`` / ``temp_mail_prefix_rules``
+    - ``cf_worker_prefix_rules``      : 前缀规则（JSON 对象）
     """
 
     provider_name = "cloudflare_temp_mail"
@@ -253,7 +250,7 @@ class CloudflareTempMailProvider(TempMailProviderBase):
     # ------------------------------------------------------------------
 
     def _base_url(self) -> str:
-        """读取 CF Worker 独立部署地址（cf_worker_base_url），与 GPTMail 设置完全隔离。"""
+        """读取 CF Worker 部署地址（cf_worker_base_url）。"""
         url = settings_repo.get_cf_worker_base_url().rstrip("/")
         return url
 
@@ -561,21 +558,13 @@ class CloudflareTempMailProvider(TempMailProviderBase):
     # ------------------------------------------------------------------
 
     def get_options(self) -> dict[str, Any]:
-        # v0.3: 设置页 CF Worker 配置与 GPTMail 配置隔离。
-        # 优先读 cf_worker_*，为空时回退 temp_mail_*（兼容旧配置/旧数据）。
         cf_domains = settings_repo.get_cf_worker_domains()
         cf_default_domain = settings_repo.get_cf_worker_default_domain()
         cf_prefix_rules = settings_repo.get_cf_worker_prefix_rules()
 
-        # v0.3.1: 自动同步（快速修复）
-        # 现实场景中管理员可能已配置 cf_worker_base_url，但尚未点“同步域名”按钮。
-        # 这会导致前端域名下拉为空（只有“自动分配域名”），用户体验较差。
-        #
-        # 策略：当 cf_worker_domains 为空且 base_url 已配置时，自动调用
+        # 当 cf_worker_domains 为空且 base_url 已配置时，自动调用
         # GET {base_url}/open_api/settings 拉取 domains，并写回 cf_worker_domains /
-        # cf_worker_default_domain（与 GPTMail 完全独立）。
-        #
-        # 注意：同步失败必须是非阻塞（不影响 options 返回），并继续走 legacy fallback。
+        # cf_worker_default_domain。同步失败保持非阻塞。
         if not cf_domains:
             base_url = self._base_url()
             if base_url:
@@ -603,13 +592,9 @@ class CloudflareTempMailProvider(TempMailProviderBase):
                 except Exception as exc:
                     logger.warning("[cf_provider] auto sync domains failed err=%s", exc)
 
-        legacy_domains = settings_repo.get_temp_mail_domains()
-        legacy_default_domain = settings_repo.get_temp_mail_default_domain()
-        legacy_prefix_rules = settings_repo.get_temp_mail_prefix_rules()
-
-        domains_payload = cf_domains if cf_domains else legacy_domains
-        default_domain = (cf_default_domain or "").strip() or (legacy_default_domain or "").strip()
-        prefix_rules = cf_prefix_rules if cf_prefix_rules else legacy_prefix_rules
+        domains_payload = cf_domains
+        default_domain = (cf_default_domain or "").strip()
+        prefix_rules = cf_prefix_rules
 
         # 防御：确保类型
         if not isinstance(domains_payload, list):

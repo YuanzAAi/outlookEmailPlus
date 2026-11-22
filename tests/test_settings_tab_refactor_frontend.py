@@ -77,14 +77,14 @@ class SettingsTabRefactorFrontendTests(unittest.TestCase):
     # ──────────────────────────────────────────────────────
 
     def test_index_html_contains_provider_radio_buttons(self):
-        """index.html 应包含 Provider 单选按钮，且不再有旧的 <select> 元素"""
+        """index.html 应包含 CF Worker 单选按钮，且不再有已移除的 GPTMail 选项或旧下拉框"""
         client = self.app.test_client()
         self._login(client)
         html = self._get_text(client)
 
         # 存在 radio 类型的 Provider 选择
         self.assertIn('name="tempMailProvider"', html, "应包含 tempMailProvider 单选按钮组")
-        self.assertIn('value="legacy_bridge"', html, "应包含 legacy_bridge 选项")
+        self.assertNotIn('value="legacy_bridge"', html, "不应保留已移除的 legacy_bridge 选项")
         self.assertIn('value="cloudflare_temp_mail"', html, "应包含 cloudflare_temp_mail 选项")
 
         # 不应再有旧的 Provider 下拉框
@@ -95,25 +95,21 @@ class SettingsTabRefactorFrontendTests(unittest.TestCase):
         )
 
     # ──────────────────────────────────────────────────────
-    # TC-B04：index.html 包含 GPTMail 配置面板及其字段
+    # TC-B04：index.html 不再包含已移除的 GPTMail 配置面板及字段
     # ──────────────────────────────────────────────────────
 
     def test_index_html_contains_gptmail_config_panel(self):
-        """index.html 应包含 GPTMail 配置面板及所有必要字段"""
+        """index.html 不应保留已移除的 GPTMail 配置面板及旧字段"""
         client = self.app.test_client()
         self._login(client)
         html = self._get_text(client)
 
-        self.assertIn(
-            'id="gptmailConfigPanel"',
-            html,
-            "应包含 GPTMail 配置面板 #gptmailConfigPanel",
-        )
-        self.assertIn('id="settingsTempMailApiBaseUrl"', html, "应包含 GPTMail API Base URL 字段")
-        self.assertIn('id="settingsTempMailApiKey"', html, "应包含 GPTMail API Key 字段")
-        self.assertIn('id="settingsTempMailDomains"', html, "应包含 GPTMail 可用域名字段")
-        self.assertIn('id="settingsTempMailDefaultDomain"', html, "应包含 GPTMail 默认域名字段")
-        self.assertIn('id="settingsTempMailPrefixRules"', html, "应包含 GPTMail 前缀规则字段")
+        self.assertNotIn('id="gptmailConfigPanel"', html, "不应保留 #gptmailConfigPanel")
+        self.assertNotIn('id="settingsTempMailApiBaseUrl"', html, "不应保留旧的 GPTMail API Base URL 字段")
+        self.assertNotIn('id="settingsTempMailApiKey"', html, "不应保留旧的 GPTMail API Key 字段")
+        self.assertNotIn('id="settingsTempMailDomains"', html, "不应保留旧的 GPTMail 可用域名字段")
+        self.assertNotIn('id="settingsTempMailDefaultDomain"', html, "不应保留旧的 GPTMail 默认域名字段")
+        self.assertNotIn('id="settingsTempMailPrefixRules"', html, "不应保留旧的 GPTMail 前缀规则字段")
 
     # ──────────────────────────────────────────────────────
     # TC-B05：index.html 包含 CF Worker 配置面板及只读字段

@@ -33,7 +33,17 @@ class TempEmailImageSupportTests(unittest.TestCase):
             from outlook_web.db import get_db
 
             db = get_db()
-            db.execute("INSERT INTO temp_emails (email, status) VALUES (?, 'active')", (email_addr,))
+            meta = json.dumps(
+                {
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt-img-test",
+                    "provider_mailbox_id": "1",
+                }
+            )
+            db.execute(
+                "INSERT INTO temp_emails (email, status, meta_json) VALUES (?, 'active', ?)",
+                (email_addr, meta),
+            )
             db.commit()
 
     def test_save_temp_email_messages_preserves_raw_payload_for_inline_images(self):
@@ -124,7 +134,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
         self._insert_temp_email(email_addr)
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "temp-remote-1",
                 "from_address": "sender@example.com",
@@ -151,7 +161,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
 
         data_image = "data:image/png;base64,QUJDRA=="
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "temp-data-1",
                 "from_address": "sender@example.com",
@@ -175,7 +185,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
         self._insert_temp_email(email_addr)
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "temp-cid-1",
                 "from_address": "sender@example.com",
@@ -208,7 +218,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
         self._insert_temp_email(email_addr)
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "temp-cid-angle-1",
                 "from_address": "sender@example.com",
@@ -239,7 +249,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
         self._insert_temp_email(email_addr)
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "temp-cid-raw-1",
                 "from_address": "sender@example.com",
@@ -262,7 +272,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
         self._insert_temp_email(email_addr)
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "temp-text-1",
                 "from_address": "sender@example.com",
@@ -304,7 +314,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
                 ],
             )
 
-        with patch("outlook_web.services.gptmail.get_temp_email_detail_from_api") as detail_mock:
+        with patch("outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail") as detail_mock:
             resp = client.get(f"/api/temp-emails/{email_addr}/messages/temp-cached-1")
 
         self.assertEqual(resp.status_code, 200)
@@ -337,7 +347,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
             )
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "temp-sparse-1",
                 "from_address": "sender@example.com",
@@ -379,7 +389,7 @@ class TempEmailImageSupportTests(unittest.TestCase):
             )
 
         with patch(
-            "outlook_web.services.gptmail.get_temp_email_detail_from_api",
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_message_detail",
             return_value={
                 "id": "temp-cid-refresh-1",
                 "from_address": "sender@example.com",

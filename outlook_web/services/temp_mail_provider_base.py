@@ -16,6 +16,14 @@ DEFAULT_PROVIDER_CAPABILITIES = {
 }
 
 
+class TempMailProviderReadError(Exception):
+    def __init__(self, code: str, message: str, *, data: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data or {}
+
+
 def register_provider(cls: type["TempMailProviderBase"]) -> type["TempMailProviderBase"]:
     """类装饰器：将 Provider 注册到全局注册表。"""
     raw_name = getattr(cls, "provider_name", None)
@@ -136,7 +144,6 @@ def _ensure_builtin_providers_loaded() -> None:
     """确保内置 Provider 在基类模块导入后完成注册。"""
     try:
         import outlook_web.services.temp_mail_provider_cf  # noqa: F401
-        import outlook_web.services.temp_mail_provider_custom  # noqa: F401
     except Exception:
         # 基类模块不能因为内置 provider 导入失败而不可用
         return

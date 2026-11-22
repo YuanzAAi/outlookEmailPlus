@@ -475,7 +475,7 @@ const PluginManager = (() => {
         const fallbackRadio = _findProviderRadio(group, previousValue)
             || _findProviderRadio(group, pendingValue)
             || _getCheckedProviderRadio(group)
-            || _findProviderRadio(group, 'legacy_bridge')
+            || _findProviderRadio(group, 'cloudflare_temp_mail')
             || group.querySelector('input[name="tempMailProvider"]');
         if (fallbackRadio) {
             fallbackRadio.checked = true;
