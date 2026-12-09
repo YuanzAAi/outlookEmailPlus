@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from flask import g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
+from flask import Response, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 
 from outlook_web.errors import build_error_payload
 from outlook_web.repositories import settings as settings_repo
@@ -114,10 +114,29 @@ def image_asset(filename: str) -> Any:
     return send_from_directory(str(img_dir), filename)
 
 
+# 复刻侧边栏 .sidebar-logo .logo-mark（#B85C38 -> #C8963E 渐变圆角方块 + 📬），
+# 避免 Docker 镜像排除 img/ 后 favicon 404，也不增加任何静态图片体积。
+_SITE_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">'
+    "<defs>"
+    '<linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">'
+    '<stop offset="0%" stop-color="#B85C38"/>'
+    '<stop offset="100%" stop-color="#C8963E"/>'
+    "</linearGradient>"
+    "</defs>"
+    '<rect width="36" height="36" rx="9" fill="url(#g)"/>'
+    '<text x="50%" y="54%" dominant-baseline="central" text-anchor="middle" font-size="21">📬</text>'
+    "</svg>"
+)
+
+
 def favicon() -> Any:
-    """站点 favicon，复用 img/ico.png。"""
-    img_dir = Path(__file__).resolve().parents[2] / "img"
-    return send_from_directory(str(img_dir), "ico.png", mimetype="image/png")
+    """站点 favicon，返回与侧边栏 Logo 一致的内联 SVG。"""
+    return Response(
+        _SITE_FAVICON_SVG,
+        mimetype="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @login_required

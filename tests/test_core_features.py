@@ -251,3 +251,29 @@ class CoreFeatureTests(unittest.TestCase):
         self.assertEqual(events[0].get("type"), "start")
         self.assertTrue(events[0].get("trace_id"))
         self.assertTrue(any(e.get("type") == "complete" for e in events))
+
+    def test_favicon_serves_logo_svg_and_pages_reference_it(self):
+        client = self.app.test_client()
+
+        resp = client.get("/favicon.ico")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.headers.get("Content-Type", "").startswith("image/svg+xml"))
+        self.assertIn("max-age=86400", resp.headers.get("Cache-Control", ""))
+        svg = resp.get_data(as_text=True)
+        self.assertIn("<svg", svg)
+        self.assertIn("#B85C38", svg)
+        self.assertIn("#C8963E", svg)
+        self.assertIn("📬", svg)
+
+        login_resp = client.get("/login")
+        self.assertEqual(login_resp.status_code, 200)
+        self.assertIn('type="image/svg+xml" href="/favicon.ico?v=', login_resp.get_data(as_text=True))
+
+        prefixed_resp = client.get("/login", base_url="http://localhost/outlook")
+        self.assertEqual(prefixed_resp.status_code, 200)
+        self.assertIn('type="image/svg+xml" href="/outlook/favicon.ico?v=', prefixed_resp.get_data(as_text=True))
+
+        self._login(client)
+        index_resp = client.get("/")
+        self.assertEqual(index_resp.status_code, 200)
+        self.assertIn('type="image/svg+xml" href="/favicon.ico?v=', index_resp.get_data(as_text=True))
