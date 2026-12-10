@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import gc
 import json
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -797,3 +799,140 @@ class TempMailServiceTests(unittest.TestCase):
 
         self.assertEqual(ctx.exception.code, "TEMP_EMAIL_MESSAGES_CLEAR_FAILED")
         self.assertEqual(len(cached), 1)
+
+    def test_list_user_mailboxes_triggers_send_mail_domains_refresh_in_background_without_blocking(self):
+        with self.app.app_context():
+            from outlook_web.services.temp_mail_service import TempMailService
+
+            started = threading.Event()
+            release = threading.Event()
+
+            class _SlowRefreshProvider(_FakeCloudflareProvider):
+                def __init__(self):
+                    super().__init__()
+                    self.refresh_calls = 0
+
+                def is_send_mail_domains_refresh_due(self):
+                    return True
+
+                def refresh_send_mail_domains(self, *, force=False):
+                    self.refresh_calls += 1
+                    started.set()
+                    release.wait(timeout=5)
+                    return ["cf-mail.example.com"]
+
+            provider = _SlowRefreshProvider()
+            provider.remote_rows = [{"id": 31, "name": "async@cf-mail.example.com"}]
+            service = TempMailService(provider=provider)
+
+            t0 = time.monotonic()
+            mailboxes = service.list_user_mailboxes()
+            elapsed = time.monotonic() - t0
+
+            self.assertLess(elapsed, 0.5)
+            self.assertTrue(any(item["email"] == "async@cf-mail.example.com" for item in mailboxes))
+            self.assertTrue(started.wait(timeout=2), "background refresh thread did not start")
+            # 后台刷新运行期间再次触发应直接去重跳过
+            self.assertFalse(service._trigger_send_mail_domains_refresh_async(provider))
+
+            release.set()
+            worker = service._send_mail_domains_refresh_thread
+            self.assertIsNotNone(worker)
+            worker.join(timeout=3)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(provider.refresh_calls, 1)
+            self.assertFalse(service._send_mail_domains_refresh_running)
+
+    def test_sync_remote_mailboxes_swallows_async_send_mail_domains_refresh_error(self):
+        with self.app.app_context():
+            from outlook_web.services.temp_mail_service import TempMailService
+
+            done = threading.Event()
+
+            class _FailingRefreshProvider(_FakeCloudflareProvider):
+                def is_send_mail_domains_refresh_due(self):
+                    return True
+
+                def refresh_send_mail_domains(self, *, force=False):
+                    try:
+                        raise RuntimeError("network down")
+                    finally:
+                        done.set()
+
+            provider = _FailingRefreshProvider()
+            service = TempMailService(provider=provider)
+
+            imported = service.sync_remote_mailboxes(force=True)
+            self.assertEqual(imported, 0)
+            self.assertTrue(done.wait(timeout=2))
+            worker = service._send_mail_domains_refresh_thread
+            self.assertIsNotNone(worker)
+            worker.join(timeout=3)
+            self.assertFalse(service._send_mail_domains_refresh_running)
+
+    def test_send_message_waits_for_in_flight_send_mail_domains_refresh(self):
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+            from outlook_web.services.temp_mail_service import TempMailService
+
+            settings_repo.set_setting("temp_mail_provider", "cloudflare_temp_mail")
+            settings_repo.set_setting("cf_worker_base_url", "https://cf-worker.example.workers.dev")
+            settings_repo.set_setting("cf_worker_admin_key", "admin-key")
+            settings_repo.set_setting("cf_worker_default_domain", "cf-mail.example.com")
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["cf-mail.example.com"]')
+            cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.clear()
+            cf_mod._SEND_MAIL_DOMAINS_IN_FLIGHT.clear()
+
+            provider = cf_mod.CloudflareTempMailProvider()
+            service = TempMailService(provider=provider)
+            mailbox = {
+                "email": "user@new-send.example.com",
+                "kind": "temp",
+                "meta": {
+                    "provider_name": "cloudflare_temp_mail",
+                    "provider_jwt": "jwt",
+                    "provider_mailbox_id": "id-1",
+                },
+            }
+
+            started = threading.Event()
+            release = threading.Event()
+
+            def _slow_domains(*, timeout=None):
+                started.set()
+                release.wait(timeout=5)
+                return {
+                    "success": True,
+                    "domains": ["cf-mail.example.com", "new-send.example.com"],
+                    "default_domain": "cf-mail.example.com",
+                    "send_mail_domains": ["cf-mail.example.com", "new-send.example.com"],
+                }
+
+            def _bg_refresh():
+                with self.app.app_context():
+                    provider.refresh_send_mail_domains(force=False)
+
+            with (
+                patch.object(provider, "get_cf_worker_domains", side_effect=_slow_domains),
+                patch.object(provider, "send_message", return_value={"success": True, "status": "ok"}) as send_mock,
+            ):
+                bg_thread = threading.Thread(target=_bg_refresh, daemon=True)
+                bg_thread.start()
+                self.assertTrue(started.wait(timeout=2))
+
+                timer = threading.Timer(0.05, release.set)
+                timer.start()
+                try:
+                    result = service.send_message(
+                        mailbox,
+                        to_email="target@example.com",
+                        subject="Hello",
+                        content="Body",
+                    )
+                finally:
+                    timer.cancel()
+                bg_thread.join(timeout=3)
+
+            self.assertTrue(result["success"])
+            send_mock.assert_called_once()

@@ -40,6 +40,7 @@ def handle_http_exception(error: HTTPException):
         403: "无权限",
         404: "资源不存在",
         405: "请求方法不被允许",
+        413: "请求体过大，请精简附件大小（总计不超过 15 MB）",
         429: "请求过于频繁，请稍后再试",
     }
     message = message_map.get(status_code, "请求失败")
@@ -58,6 +59,16 @@ def handle_http_exception(error: HTTPException):
             err_type="CSRFError",
             status=status_code,
             details=_safe_error_details(status_code=status_code, error=error, expose_client_message=True),
+            trace_id=trace_id_value,
+        )
+    elif status_code == 413:
+        error_payload = build_error_payload(
+            code="PAYLOAD_TOO_LARGE",
+            message=message,
+            message_en="Request payload is too large (total attachments must not exceed 15 MB)",
+            err_type="HttpError",
+            status=status_code,
+            details=_safe_error_details(status_code=status_code, error=error),
             trace_id=trace_id_value,
         )
     else:

@@ -393,21 +393,27 @@ def api_clear_temp_email_messages(email_addr: str) -> Any:
 @login_required
 def api_send_temp_email_message(email_addr: str) -> Any:
     body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return build_error_response("INVALID_PARAM", "请求体必须是 JSON 对象", status=400, message_en="Invalid JSON payload")
+    send_kwargs: dict[str, Any] = {
+        "to_email": str(body.get("to_email") or body.get("to") or "").strip(),
+        "to_name": str(body.get("to_name") or "").strip(),
+        "from_name": str(body.get("from_name") or "").strip(),
+        "subject": str(body.get("subject") or ""),
+        "content": str(body.get("content") or body.get("body") or ""),
+        "is_html": _parse_bool_flag(body.get("is_html"), default=False),
+    }
+    if "attachments" in body:
+        send_kwargs["attachments"] = body.get("attachments")
     try:
-        result = temp_mail_service.send_message(
-            email_addr,
-            to_email=str(body.get("to_email") or body.get("to") or "").strip(),
-            to_name=str(body.get("to_name") or "").strip(),
-            from_name=str(body.get("from_name") or "").strip(),
-            subject=str(body.get("subject") or ""),
-            content=str(body.get("content") or body.get("body") or ""),
-            is_html=_parse_bool_flag(body.get("is_html"), default=False),
-        )
+        result = temp_mail_service.send_message(email_addr, **send_kwargs)
+        attachments = body.get("attachments")
+        attachment_suffix = f", attachments={len(attachments)}" if isinstance(attachments, list) and attachments else ""
         log_audit(
             "send",
             "temp_email_message",
             email_addr,
-            f"临时邮箱发信（to={str(body.get('to_email') or body.get('to') or '').strip()}）",
+            f"临时邮箱发信（to={send_kwargs['to_email']}{attachment_suffix}）",
         )
         return jsonify({"success": True, "data": result, "message": "邮件已发送", "message_en": "Message sent"})
     except TempMailError as exc:

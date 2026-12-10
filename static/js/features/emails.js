@@ -669,6 +669,29 @@
                 ? `<iframe id="${iframeId}" class="email-body-frame" sandbox="allow-same-origin" onload="adjustIframeHeight(this)"></iframe>`
                 : `<div class="email-body-text">${escapeHtml(rawBody)}</div>`;
 
+            const detailAttachments = Array.isArray(email.attachments)
+                ? email.attachments.filter(att => att && att.filename)
+                : [];
+            const attachmentsMetaRow = detailAttachments.length > 0 ? `
+                        <div class="email-detail-meta-row">
+                            <span class="email-detail-meta-label">附件</span>
+                            <span class="email-detail-meta-value email-detail-attachments">
+                                ${detailAttachments.map(att => {
+                                    const sizeBytes = Number(att.size) || 0;
+                                    let sizeLabel = '';
+                                    if (sizeBytes > 0) {
+                                        if (typeof formatTempAttachmentSize === 'function') {
+                                            sizeLabel = ` (${formatTempAttachmentSize(sizeBytes)})`;
+                                        } else {
+                                            sizeLabel = ` (${sizeBytes} B)`;
+                                        }
+                                    }
+                                    return `<span class="email-detail-attachment-chip">📎 ${escapeHtml(att.filename)}${escapeHtml(sizeLabel)}</span>`;
+                                }).join('')}
+                            </span>
+                        </div>
+                        ` : '';
+
             container.innerHTML = `
                 <div class="email-detail-header">
                     <div class="email-detail-subject">${escapeHtml(email.subject || '无主题')}</div>
@@ -691,6 +714,7 @@
                             <span class="email-detail-meta-label">时间</span>
                             <span class="email-detail-meta-value">${formatDate(email.date)}</span>
                         </div>
+                        ${attachmentsMetaRow}
                     </div>
                 </div>
                 <div class="email-detail-body">

@@ -101,6 +101,7 @@ class TempMailProviderBase(ABC):
         is_html: bool = False,
         from_name: str = "",
         to_name: str = "",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         raise NotImplementedError
 

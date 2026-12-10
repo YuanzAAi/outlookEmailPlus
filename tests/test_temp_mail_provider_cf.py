@@ -18,6 +18,8 @@ CloudflareTempMailProvider 单元测试
 
 from __future__ import annotations
 
+import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -179,6 +181,7 @@ class CloudflareTempMailProviderTests(unittest.TestCase):
                 '[{"name":"cf-mail.example.com","enabled":true},{"name":"cf-alt.example.com","enabled":true}]',
             )
             settings_repo.set_setting("cf_worker_default_domain", "cf-mail.example.com")
+            settings_repo.set_setting("cf_worker_send_mail_domains", "[]")
             settings_repo.set_setting(
                 "cf_worker_prefix_rules",
                 '{"min_length":1,"max_length":32,"pattern":"^[a-z0-9][a-z0-9._-]*$"}',
@@ -858,6 +861,372 @@ class CloudflareTempMailProviderTests(unittest.TestCase):
         self.assertTrue(deleted)
         self.assertEqual(request_mock.call_args.args[:2], ("DELETE", "/admin/sendbox/42"))
         self.assertEqual(request_mock.call_args.kwargs["params"]["address"], "test@cf-mail.example.com")
+
+    def test_get_cf_worker_domains_parses_and_deduplicates_send_mail_domains(self):
+        with self.app.app_context():
+            provider = self._make_provider()
+            mock_resp = MagicMock(ok=True, status_code=200)
+            mock_resp.json.return_value = {
+                "domains": ["yuangod.cc.cd", "2001928.xyz", "recv-only.example"],
+                "defaultDomains": ["yuangod.cc.cd"],
+                "sendMailDomains": ["YuanGod.CC.CD", "2001928.xyz", "yuangod.cc.cd", ""],
+                "title": "TempMail",
+                "version": "1.10.0",
+            }
+            with patch.object(provider, "_request", return_value=mock_resp):
+                result = provider.get_cf_worker_domains()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["send_mail_domains"], ["yuangod.cc.cd", "2001928.xyz"])
+
+    def test_send_capability_uses_send_mail_domains_and_falls_back_when_empty(self):
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+
+            provider = self._make_provider()
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["cf-mail.example.com","cf-alt.example.com"]')
+            first = provider.get_capabilities(self._make_mailbox("a@cf-mail.example.com"))
+            second = provider.get_capabilities(self._make_mailbox("b@cf-alt.example.com"))
+            third = provider.get_capabilities(self._make_mailbox("c@other.example.com"))
+
+            # 清空后回退至 cf_worker_default_domain
+            settings_repo.set_setting("cf_worker_send_mail_domains", "[]")
+            fallback_default = provider.get_capabilities(self._make_mailbox("a@cf-mail.example.com"))
+            fallback_alt = provider.get_capabilities(self._make_mailbox("b@cf-alt.example.com"))
+
+        self.assertTrue(first["send_message"])
+        self.assertTrue(second["send_message"])
+        self.assertFalse(third["send_message"])
+        self.assertTrue(fallback_default["send_message"])
+        self.assertFalse(fallback_alt["send_message"])
+
+    def test_refresh_send_mail_domains_updates_setting_respects_ttl_and_degrades_silently(self):
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            provider = self._make_provider()
+            cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.clear()
+            with patch.object(
+                provider,
+                "get_cf_worker_domains",
+                return_value={
+                    "success": True,
+                    "domains": ["cf-mail.example.com", "cf-alt.example.com"],
+                    "default_domain": "cf-mail.example.com",
+                    "send_mail_domains": ["cf-mail.example.com", "cf-alt.example.com"],
+                },
+            ) as fetch_mock:
+                refreshed = provider.refresh_send_mail_domains(force=False)
+                # TTL 内再次调用不应触发重复请求
+                cached = provider.refresh_send_mail_domains(force=False)
+
+            self.assertEqual(fetch_mock.call_count, 1)
+            self.assertEqual(refreshed, ["cf-mail.example.com", "cf-alt.example.com"])
+            self.assertEqual(cached, ["cf-mail.example.com", "cf-alt.example.com"])
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), ["cf-mail.example.com", "cf-alt.example.com"])
+
+            # 强制刷新遇到上游异常时静默降级返回本地配置，不抛错
+            with patch.object(provider, "get_cf_worker_domains", side_effect=RuntimeError("boom")):
+                degraded = provider.refresh_send_mail_domains(force=True)
+            self.assertEqual(degraded, ["cf-mail.example.com", "cf-alt.example.com"])
+
+    def test_refresh_send_mail_domains_concurrent_non_force_returns_immediately_without_blocking(self):
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["local.example.com"]')
+            provider = self._make_provider()
+            cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.clear()
+            cf_mod._SEND_MAIL_DOMAINS_IN_FLIGHT.clear()
+
+            started = threading.Event()
+            release = threading.Event()
+            call_count = 0
+
+            def _slow_fetch(*, timeout=None):
+                nonlocal call_count
+                call_count += 1
+                started.set()
+                release.wait(timeout=5)
+                return {
+                    "success": True,
+                    "domains": ["remote.example.com"],
+                    "default_domain": "remote.example.com",
+                    "send_mail_domains": ["remote.example.com"],
+                }
+
+            worker_result: dict[str, object] = {}
+
+            def _worker():
+                with self.app.app_context():
+                    worker_result["domains"] = provider.refresh_send_mail_domains(force=False)
+
+            with patch.object(provider, "get_cf_worker_domains", side_effect=_slow_fetch):
+                thread = threading.Thread(target=_worker, daemon=True)
+                thread.start()
+                self.assertTrue(started.wait(timeout=2), "refresh worker did not enter network call")
+
+                start_ts = time.monotonic()
+                concurrent = provider.refresh_send_mail_domains(force=False)
+                elapsed = time.monotonic() - start_ts
+
+                self.assertEqual(concurrent, ["local.example.com"])
+                self.assertLess(elapsed, 0.5)
+                self.assertFalse(provider.is_send_mail_domains_refresh_due())
+
+                release.set()
+                thread.join(timeout=3)
+
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(call_count, 1)
+            self.assertEqual(worker_result.get("domains"), ["remote.example.com"])
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), ["remote.example.com"])
+            self.assertNotIn("https://cf-worker.example.workers.dev", cf_mod._SEND_MAIL_DOMAINS_IN_FLIGHT)
+
+    def test_refresh_send_mail_domains_discards_stale_result_after_manual_sync_or_url_change(self):
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["initial.example.com"]')
+            provider = self._make_provider()
+            cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.clear()
+            cf_mod._SEND_MAIL_DOMAINS_IN_FLIGHT.clear()
+
+            started = threading.Event()
+            release = threading.Event()
+
+            def _stale_fetch(*, timeout=None):
+                started.set()
+                release.wait(timeout=5)
+                return {
+                    "success": True,
+                    "domains": ["stale.example.com"],
+                    "default_domain": "stale.example.com",
+                    "send_mail_domains": ["stale.example.com"],
+                }
+
+            worker_result: dict[str, object] = {}
+
+            def _worker():
+                with self.app.app_context():
+                    worker_result["domains"] = provider.refresh_send_mail_domains(force=False)
+
+            with patch.object(provider, "get_cf_worker_domains", side_effect=_stale_fetch):
+                thread = threading.Thread(target=_worker, daemon=True)
+                thread.start()
+                self.assertTrue(started.wait(timeout=2), "refresh worker did not enter network call")
+
+                # 模拟手动同步在后台刷新期间完成并写入更新的域名（且 mark 不阻塞）
+                mark_start = time.monotonic()
+                settings_repo.set_setting("cf_worker_send_mail_domains", '["newer.example.com"]')
+                cf_mod.mark_cf_send_mail_domains_refreshed("https://cf-worker.example.workers.dev")
+                self.assertLess(time.monotonic() - mark_start, 0.5)
+
+                release.set()
+                thread.join(timeout=3)
+
+            self.assertFalse(thread.is_alive())
+            # 过期结果被丢弃，数据库保持最新手动同步结果
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), ["newer.example.com"])
+            self.assertEqual(worker_result.get("domains"), ["newer.example.com"])
+
+    def test_refresh_and_get_options_clear_send_mail_domains_for_legacy_worker_without_field(self):
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["old-worker-send.example.com"]')
+            settings_repo.set_setting("cf_worker_default_domain", "cf-mail.example.com")
+            provider = self._make_provider()
+            cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.clear()
+            cf_mod._SEND_MAIL_DOMAINS_IN_FLIGHT.clear()
+
+            # 旧版 Worker 成功响应但省略 sendMailDomains（get_cf_worker_domains 返回 None）
+            with patch.object(
+                provider,
+                "get_cf_worker_domains",
+                return_value={
+                    "success": True,
+                    "domains": ["cf-mail.example.com", "cf-alt.example.com"],
+                    "default_domain": "cf-mail.example.com",
+                    "send_mail_domains": None,
+                },
+            ):
+                refreshed = provider.refresh_send_mail_domains(force=True)
+
+            self.assertEqual(refreshed, [])
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), [])
+            # 清空后回退至 cf_worker_default_domain
+            self.assertTrue(provider.get_capabilities(self._make_mailbox("a@cf-mail.example.com"))["send_message"])
+            self.assertFalse(provider.get_capabilities(self._make_mailbox("a@old-worker-send.example.com"))["send_message"])
+
+            # get_options 自动同步同样在缺少 sendMailDomains 时清空残留值
+            settings_repo.set_setting("cf_worker_domains", "[]")
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["stale-send.example.com"]')
+            with patch.object(
+                provider,
+                "get_cf_worker_domains",
+                return_value={
+                    "success": True,
+                    "domains": ["cf-mail.example.com"],
+                    "default_domain": "cf-mail.example.com",
+                    "send_mail_domains": None,
+                },
+            ):
+                provider.get_options()
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), [])
+
+    def test_refresh_send_mail_domains_uses_error_backoff_when_set_setting_fails(self):
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["persisted.example.com"]')
+            provider = self._make_provider()
+            base_url = "https://cf-worker.example.workers.dev"
+            cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.clear()
+            cf_mod._SEND_MAIL_DOMAINS_IN_FLIGHT.clear()
+
+            before = time.monotonic()
+            with (
+                patch.object(
+                    provider,
+                    "get_cf_worker_domains",
+                    return_value={
+                        "success": True,
+                        "domains": ["new.example.com"],
+                        "default_domain": "new.example.com",
+                        "send_mail_domains": ["new.example.com"],
+                    },
+                ),
+                patch.object(settings_repo, "set_setting", return_value=False),
+            ):
+                result = provider.refresh_send_mail_domains(force=True)
+
+            next_at = cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.get(base_url, 0.0)
+            scheduled_delay = next_at - before
+            # 写库失败不能按 240s 成功 TTL 缓存，必须走 60s 退避
+            self.assertEqual(result, ["persisted.example.com"])
+            self.assertGreaterEqual(scheduled_delay, cf_mod._SEND_MAIL_DOMAINS_ERROR_BACKOFF_SECONDS - 1.0)
+            self.assertLess(scheduled_delay, cf_mod._SEND_MAIL_DOMAINS_CACHE_TTL_SECONDS - 60.0)
+
+    def test_refresh_send_mail_domains_wait_in_flight_waits_for_pending_refresh_without_duplicate_fetch(self):
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["cf-mail.example.com"]')
+            provider = self._make_provider()
+            cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.clear()
+            cf_mod._SEND_MAIL_DOMAINS_IN_FLIGHT.clear()
+
+            started = threading.Event()
+            release = threading.Event()
+            call_count = 0
+
+            def _slow_fetch(*, timeout=None):
+                nonlocal call_count
+                call_count += 1
+                started.set()
+                release.wait(timeout=5)
+                return {
+                    "success": True,
+                    "domains": ["cf-mail.example.com", "newly-enabled.example.com"],
+                    "default_domain": "cf-mail.example.com",
+                    "send_mail_domains": ["cf-mail.example.com", "newly-enabled.example.com"],
+                }
+
+            def _bg_worker():
+                with self.app.app_context():
+                    provider.refresh_send_mail_domains(force=False)
+
+            with patch.object(provider, "get_cf_worker_domains", side_effect=_slow_fetch):
+                bg_thread = threading.Thread(target=_bg_worker, daemon=True)
+                bg_thread.start()
+                self.assertTrue(started.wait(timeout=2))
+
+                # 延迟 50ms 放行后台刷新，发信侧 wait_in_flight=True 应等待其落库后拿到新域名
+                timer = threading.Timer(0.05, release.set)
+                timer.start()
+                try:
+                    waited_domains = provider.refresh_send_mail_domains(force=False, wait_in_flight=True, wait_timeout=3.0)
+                finally:
+                    timer.cancel()
+                bg_thread.join(timeout=3)
+
+            self.assertEqual(call_count, 1)
+            self.assertEqual(waited_domains, ["cf-mail.example.com", "newly-enabled.example.com"])
+            self.assertTrue(provider.get_capabilities(self._make_mailbox("u@newly-enabled.example.com"))["send_message"])
+
+    def test_send_message_passes_attachments_with_extended_timeout_and_omits_when_empty(self):
+        with self.app.app_context():
+            from outlook_web.services.temp_mail_provider_cf import _CF_SEND_WITH_ATTACHMENTS_TIMEOUT
+
+            provider = self._make_provider()
+            response = MagicMock(ok=True)
+            response.json.return_value = {"status": "ok"}
+            attachments = [
+                {
+                    "filename": "report.pdf",
+                    "content": "SGVsbG8=",
+                    "content_type": "application/pdf",
+                }
+            ]
+            with patch.object(provider, "_read_request", return_value=response) as request_mock:
+                provider.send_message(
+                    self._make_mailbox("sender@cf-mail.example.com"),
+                    to_email="target@example.com",
+                    subject="With file",
+                    content="See attached",
+                    attachments=attachments,
+                )
+                with_att_kwargs = request_mock.call_args.kwargs
+
+                provider.send_message(
+                    self._make_mailbox("sender@cf-mail.example.com"),
+                    to_email="target@example.com",
+                    subject="No file",
+                    content="Plain",
+                )
+                plain_kwargs = request_mock.call_args.kwargs
+
+        self.assertEqual(with_att_kwargs["json"]["attachments"], attachments)
+        self.assertEqual(with_att_kwargs["timeout"], _CF_SEND_WITH_ATTACHMENTS_TIMEOUT)
+        self.assertNotIn("attachments", plain_kwargs["json"])
+        self.assertNotIn("timeout", plain_kwargs)
+
+    def test_list_sent_messages_normalizes_attachments_metadata_and_preserves_legacy(self):
+        with self.app.app_context():
+            provider = self._make_provider()
+            response = MagicMock(ok=True)
+            response.json.return_value = {
+                "results": [
+                    {
+                        "id": 51,
+                        "address": "sender@cf-mail.example.com",
+                        "created_at": "2026-07-20T03:00:00Z",
+                        "raw": '{"version":"v2","to_mail":"target@example.com","subject":"With PDF","content":"Hi","is_html":false,"attachments":[{"filename":"invoice.pdf","content_type":"application/pdf","size":1024}]}',
+                    },
+                    {
+                        "id": 50,
+                        "address": "sender@cf-mail.example.com",
+                        "created_at": "2026-07-20T02:00:00Z",
+                        "raw": '{"version":"v2","to_mail":"target@example.com","subject":"Legacy","content":"Plain","is_html":false}',
+                    },
+                ],
+                "count": 2,
+            }
+            with patch.object(provider, "_read_request", return_value=response):
+                result = provider.list_sent_messages(self._make_mailbox())
+
+        self.assertEqual(
+            result["items"][0]["attachments"],
+            [{"filename": "invoice.pdf", "content_type": "application/pdf", "size": 1024}],
+        )
+        self.assertNotIn("attachments", result["items"][1])
 
 
 # ---------------------------------------------------------------------------

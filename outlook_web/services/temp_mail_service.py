@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import inspect
 import json
 import logging
+import math
 import re
 import secrets
 import threading
@@ -51,6 +55,111 @@ REMOTE_SYNC_ERROR_LOG_INTERVAL_SECONDS = 300
 INBOUND_PUSH_CACHE_TTL_SECONDS = 300
 MESSAGE_SYNC_STATE_MAX_ENTRIES = 256
 
+MAX_SEND_ATTACHMENTS = 5
+MAX_SEND_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_SEND_ATTACHMENTS_TOTAL_BYTES = 15 * 1024 * 1024
+MAX_SEND_ATTACHMENT_BASE64_LEN = math.ceil(MAX_SEND_ATTACHMENT_BYTES / 3) * 4
+MAX_SEND_ATTACHMENT_FILENAME_LEN = 255
+_ATTACHMENT_CONTENT_TYPE_RE = re.compile(r"^[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+(?:\s*;[^;\r\n]+)*\Z")
+
+# 对齐 Resend 官方禁止发信附件后缀清单，并补充高危可执行/脚本后缀
+BLOCKED_SEND_ATTACHMENT_EXTENSIONS = frozenset(
+    {
+        ".ade",
+        ".adp",
+        ".app",
+        ".asp",
+        ".bas",
+        ".bat",
+        ".cer",
+        ".chm",
+        ".cmd",
+        ".com",
+        ".cpl",
+        ".crt",
+        ".csh",
+        ".der",
+        ".dll",
+        ".exe",
+        ".fxp",
+        ".gadget",
+        ".hlp",
+        ".hta",
+        ".inf",
+        ".ins",
+        ".isp",
+        ".its",
+        ".js",
+        ".jse",
+        ".ksh",
+        ".lib",
+        ".lnk",
+        ".mad",
+        ".maf",
+        ".mag",
+        ".mam",
+        ".maq",
+        ".mar",
+        ".mas",
+        ".mat",
+        ".mau",
+        ".mav",
+        ".maw",
+        ".mda",
+        ".mdb",
+        ".mde",
+        ".mdt",
+        ".mdw",
+        ".mdz",
+        ".msc",
+        ".msh",
+        ".msh1",
+        ".msh2",
+        ".mshxml",
+        ".msh1xml",
+        ".msh2xml",
+        ".msi",
+        ".msp",
+        ".mst",
+        ".ops",
+        ".pcd",
+        ".pif",
+        ".plg",
+        ".prf",
+        ".prg",
+        ".ps1",
+        ".ps1xml",
+        ".ps2",
+        ".ps2xml",
+        ".psc1",
+        ".psc2",
+        ".reg",
+        ".scf",
+        ".scr",
+        ".sct",
+        ".sh",
+        ".shb",
+        ".shs",
+        ".sys",
+        ".tmp",
+        ".url",
+        ".vb",
+        ".vbe",
+        ".vbs",
+        ".vps",
+        ".vsmacros",
+        ".vss",
+        ".vst",
+        ".vsw",
+        ".vxd",
+        ".ws",
+        ".wsc",
+        ".wsf",
+        ".wsh",
+        ".xnk",
+    }
+)
+
 logger = logging.getLogger(__name__)
 
 _PROVIDER_CAPABILITY_KEYS = (
@@ -82,6 +191,125 @@ def _provider_is_configured(options: dict[str, Any], enabled: bool) -> bool:
     if "api_base_url" in options:
         return enabled and bool(str(options.get("api_base_url") or "").strip())
     return enabled
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) <= 0x1F or ord(ch) == 0x7F for ch in value)
+
+
+def _normalized_attachment_extension(filename: str) -> str:
+    cleaned = filename.rstrip(". ")
+    dot_idx = cleaned.rfind(".")
+    if dot_idx < 0 or dot_idx >= len(cleaned) - 1:
+        return ""
+    return cleaned[dot_idx:].lower()
+
+
+def _validate_send_attachments(raw_attachments: Any) -> list[dict[str, Any]]:
+    """校验并规范化发信附件列表，防止非法路径、危险后缀、非法 Base64 或超限负载。"""
+    if raw_attachments is None:
+        return []
+    if not isinstance(raw_attachments, list):
+        raise TempMailError("INVALID_PARAM", "附件参数必须是数组", status=400)
+    if not raw_attachments:
+        return []
+    if len(raw_attachments) > MAX_SEND_ATTACHMENTS:
+        raise TempMailError(
+            "INVALID_PARAM",
+            f"附件数量不能超过 {MAX_SEND_ATTACHMENTS} 个",
+            status=400,
+        )
+
+    validated: list[dict[str, Any]] = []
+    total_bytes = 0
+
+    for item in raw_attachments:
+        if not isinstance(item, dict):
+            raise TempMailError("INVALID_PARAM", "附件项格式无效", status=400)
+
+        raw_filename = item.get("filename")
+        if not isinstance(raw_filename, str):
+            raise TempMailError("INVALID_PARAM", "附件文件名无效", status=400)
+        filename = raw_filename.strip()
+        if (
+            not filename
+            or len(filename) > MAX_SEND_ATTACHMENT_FILENAME_LEN
+            or filename == "."
+            or ".." in filename
+            or "/" in filename
+            or "\\" in filename
+            or _has_control_chars(filename)
+        ):
+            raise TempMailError("INVALID_PARAM", "附件文件名包含非法字符或超长", status=400)
+
+        ext = _normalized_attachment_extension(filename)
+        if ext and ext in BLOCKED_SEND_ATTACHMENT_EXTENSIONS:
+            raise TempMailError("INVALID_PARAM", f"不支持发送该类型附件（{ext}）", status=400)
+
+        raw_content_type = item.get("content_type")
+        content_type = ""
+        if raw_content_type is not None and raw_content_type != "":
+            if not isinstance(raw_content_type, str):
+                raise TempMailError("INVALID_PARAM", "附件 MIME 类型无效", status=400)
+            content_type = raw_content_type.strip()
+            if (
+                len(content_type) > 255
+                or _has_control_chars(content_type)
+                or not _ATTACHMENT_CONTENT_TYPE_RE.fullmatch(content_type)
+            ):
+                raise TempMailError("INVALID_PARAM", "附件 MIME 类型格式无效", status=400)
+
+        raw_content = item.get("content")
+        if not isinstance(raw_content, str) or not raw_content:
+            raise TempMailError("INVALID_PARAM", "附件内容不能为空", status=400)
+        if len(raw_content) > MAX_SEND_ATTACHMENT_BASE64_LEN:
+            raise TempMailError("INVALID_PARAM", "单个附件不能超过 10 MB", status=400)
+        if len(raw_content) % 4 != 0:
+            raise TempMailError("INVALID_PARAM", "附件 Base64 编码无效", status=400)
+        # 校验规范 Base64 末尾未使用填充位必须为 0
+        if raw_content.endswith("=="):
+            if len(raw_content) < 4 or raw_content[-3] not in "AQgw":
+                raise TempMailError("INVALID_PARAM", "附件 Base64 编码无效", status=400)
+        elif raw_content.endswith("="):
+            if len(raw_content) < 4 or raw_content[-2] not in "AEIMQUYcgkosw048":
+                raise TempMailError("INVALID_PARAM", "附件 Base64 编码无效", status=400)
+        try:
+            decoded = base64.b64decode(raw_content.encode("ascii"), validate=True)
+        except (UnicodeEncodeError, binascii.Error, ValueError) as exc:
+            raise TempMailError("INVALID_PARAM", "附件 Base64 编码无效", status=400) from exc
+
+        decoded_size = len(decoded)
+        if decoded_size <= 0:
+            raise TempMailError("INVALID_PARAM", "附件内容不能为空", status=400)
+        if decoded_size > MAX_SEND_ATTACHMENT_BYTES:
+            raise TempMailError("INVALID_PARAM", "单个附件不能超过 10 MB", status=400)
+        total_bytes += decoded_size
+        if total_bytes > MAX_SEND_ATTACHMENTS_TOTAL_BYTES:
+            raise TempMailError("INVALID_PARAM", "附件总大小不能超过 15 MB", status=400)
+
+        entry: dict[str, Any] = {
+            "filename": filename,
+            "content": raw_content,
+        }
+        if content_type:
+            entry["content_type"] = content_type
+        validated.append(entry)
+
+    return validated
+
+
+def _provider_accepts_attachments(provider: Any) -> bool:
+    send_fn = getattr(provider, "send_message", None)
+    if not callable(send_fn):
+        return False
+    try:
+        sig = inspect.signature(send_fn)
+    except (TypeError, ValueError):
+        return True
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "attachments":
+            return True
+    return False
 
 
 class TempMailError(Exception):
@@ -184,6 +412,9 @@ class TempMailService:
         self._message_sync_at: dict[str, float] = {}
         self._message_sync_locks: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()
         self._message_sync_locks_guard = threading.Lock()
+        self._send_mail_domains_refresh_guard = threading.Lock()
+        self._send_mail_domains_refresh_running = False
+        self._send_mail_domains_refresh_thread: threading.Thread | None = None
 
     def _provider_error(self, exc: TempMailProviderFactoryError, *, purpose: str) -> TempMailError:
         if purpose == "options":
@@ -568,6 +799,62 @@ class TempMailService:
                 discovered=discovered,
             )
 
+    def _trigger_send_mail_domains_refresh_async(self, provider: Any) -> bool:
+        """非阻塞后台触发发信域名 TTL 刷新，去重并捕获全部异常，不阻塞同步列表路径。"""
+        refresher = getattr(provider, "refresh_send_mail_domains", None)
+        if not callable(refresher):
+            return False
+        due_checker = getattr(provider, "is_send_mail_domains_refresh_due", None)
+        if callable(due_checker):
+            try:
+                if not due_checker():
+                    return False
+            except Exception as exc:
+                logger.debug("[temp_mail] check send_mail_domains refresh due failed err=%s", exc)
+                return False
+
+        with self._send_mail_domains_refresh_guard:
+            if self._send_mail_domains_refresh_running:
+                return False
+            self._send_mail_domains_refresh_running = True
+
+        app = None
+        try:
+            from flask import current_app
+
+            app = current_app._get_current_object()
+        except RuntimeError:
+            app = None
+
+        def _worker() -> None:
+            try:
+                if app is not None:
+                    with app.app_context():
+                        refresher(force=False)
+                else:
+                    refresher(force=False)
+            except Exception as exc:
+                logger.debug("[temp_mail] async send_mail_domains refresh failed err=%s", exc)
+            finally:
+                with self._send_mail_domains_refresh_guard:
+                    self._send_mail_domains_refresh_running = False
+
+        try:
+            thread = threading.Thread(
+                target=_worker,
+                name="cf-send-mail-domains-refresh",
+                daemon=True,
+            )
+            with self._send_mail_domains_refresh_guard:
+                self._send_mail_domains_refresh_thread = thread
+            thread.start()
+            return True
+        except Exception as exc:
+            with self._send_mail_domains_refresh_guard:
+                self._send_mail_domains_refresh_running = False
+            logger.debug("[temp_mail] failed to start send_mail_domains refresh thread err=%s", exc)
+            return False
+
     def sync_remote_mailboxes(self, *, force: bool = False) -> int:
         """增量同步远程地址元数据，不读取每个邮箱的邮件。"""
         now = time.monotonic()
@@ -637,6 +924,7 @@ class TempMailService:
                 if len(rows) < 500:
                     break
             settings_repo.set_setting("cf_worker_address_sync_cursor", str(cursor), commit=True)
+            self._trigger_send_mail_domains_refresh_async(provider)
             self._remote_sync_last_error = ""
             return imported
         except TempMailProviderReadError as exc:
@@ -935,6 +1223,22 @@ class TempMailService:
         if ensure_credentials:
             mailbox = self._ensure_provider_credentials(mailbox, require_address_id=True)
         capabilities = self.get_mailbox_capabilities(mailbox)
+        provider = self._get_provider(mailbox=mailbox)
+        if not capabilities.get(capability) and capability == "send_message":
+            refresher = getattr(provider, "refresh_send_mail_domains", None)
+            if callable(refresher):
+                try:
+                    params = inspect.signature(refresher).parameters
+                    accepts_wait = "wait_in_flight" in params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    )
+                except (TypeError, ValueError):
+                    accepts_wait = False
+                if accepts_wait:
+                    refresher(force=False, wait_in_flight=True)
+                else:
+                    refresher(force=False)
+                capabilities = self.get_mailbox_capabilities(mailbox)
         if not capabilities.get(capability):
             raise TempMailError(
                 "TEMP_EMAIL_CAPABILITY_UNSUPPORTED",
@@ -942,7 +1246,7 @@ class TempMailService:
                 status=400,
                 data={"email": mailbox.get("email"), "capability": capability},
             )
-        return mailbox, self._get_provider(mailbox=mailbox)
+        return mailbox, provider
 
     def get_mailbox(self, email_addr: str, *, view: str = "record") -> dict[str, Any]:
         if get_edu_mail_mapping(email_addr):
@@ -1335,6 +1639,7 @@ class TempMailService:
         is_html: bool = False,
         from_name: str = "",
         to_name: str = "",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         normalized_to = parseaddr(str(to_email or "").strip())[1]
         normalized_subject = str(subject or "").strip()
@@ -1347,18 +1652,27 @@ class TempMailService:
             raise TempMailError("INVALID_PARAM", "邮件正文不能为空", status=400)
         if len(normalized_to) > 320 or len(normalized_subject) > 500 or len(normalized_content) > 500_000:
             raise TempMailError("INVALID_PARAM", "邮件字段长度超过限制", status=400)
+        validated_attachments = _validate_send_attachments(attachments)
 
         mailbox, provider = self._provider_for_capability(email_or_mailbox, "send_message")
+        send_kwargs: dict[str, Any] = {
+            "to_email": normalized_to,
+            "subject": normalized_subject,
+            "content": normalized_content,
+            "is_html": bool(is_html),
+            "from_name": str(from_name or "").strip()[:200],
+            "to_name": str(to_name or "").strip()[:200],
+        }
+        if validated_attachments:
+            if not _provider_accepts_attachments(provider):
+                raise TempMailError(
+                    "TEMP_EMAIL_ATTACHMENTS_UNSUPPORTED",
+                    "当前临时邮箱 Provider 不支持发送附件",
+                    status=400,
+                )
+            send_kwargs["attachments"] = validated_attachments
         try:
-            result = provider.send_message(
-                mailbox,
-                to_email=normalized_to,
-                subject=normalized_subject,
-                content=normalized_content,
-                is_html=bool(is_html),
-                from_name=str(from_name or "").strip()[:200],
-                to_name=str(to_name or "").strip()[:200],
-            )
+            result = provider.send_message(mailbox, **send_kwargs)
         except TempMailProviderReadError as exc:
             raise self._provider_read_failed(exc, mailbox=mailbox, operation="send_message") from exc
         except NotImplementedError as exc:

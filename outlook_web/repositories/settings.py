@@ -149,6 +149,26 @@ def get_cf_worker_default_domain() -> str:
     return get_setting("cf_worker_default_domain", "").strip()
 
 
+def get_cf_worker_send_mail_domains() -> list[str]:
+    """获取 CF Worker 已启用发信的域名列表（小写去重）。"""
+    raw = get_setting("cf_worker_send_mail_domains", "[]")
+    try:
+        value = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(value, list):
+        return []
+    domains: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        name = str(item or "").strip().casefold()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        domains.append(name)
+    return domains
+
+
 def get_cf_worker_prefix_rules() -> dict[str, Any]:
     """获取 CF Worker 前缀规则（v0.3 Tab 重构）。"""
     _default_rules: dict[str, Any] = {

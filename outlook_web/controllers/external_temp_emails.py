@@ -158,23 +158,31 @@ def api_external_send_temp_email(email_addr: str):
     normalized_email = str(email_addr or "").strip()
     body = request.get_json(silent=True) or {}
     try:
+        if not isinstance(body, dict):
+            raise external_api_service.InvalidParamError("请求体必须是 JSON 对象")
         mailbox = _ensure_external_temp_mail_access(normalized_email)
-        result = temp_mail_service.send_message(
-            mailbox,
-            to_email=str(body.get("to_email") or body.get("to") or "").strip(),
-            to_name=str(body.get("to_name") or "").strip(),
-            from_name=str(body.get("from_name") or "").strip(),
-            subject=str(body.get("subject") or ""),
-            content=str(body.get("content") or body.get("body") or ""),
-            is_html=_parse_bool(body.get("is_html"), default=False),
-        )
+        send_kwargs: dict[str, Any] = {
+            "to_email": str(body.get("to_email") or body.get("to") or "").strip(),
+            "to_name": str(body.get("to_name") or "").strip(),
+            "from_name": str(body.get("from_name") or "").strip(),
+            "subject": str(body.get("subject") or ""),
+            "content": str(body.get("content") or body.get("body") or ""),
+            "is_html": _parse_bool(body.get("is_html"), default=False),
+        }
+        if "attachments" in body:
+            send_kwargs["attachments"] = body.get("attachments")
+        result = temp_mail_service.send_message(mailbox, **send_kwargs)
+        audit_details: dict[str, Any] = {
+            "to": send_kwargs["to_email"],
+            "is_html": send_kwargs["is_html"],
+        }
+        attachments = body.get("attachments")
+        if isinstance(attachments, list) and attachments:
+            audit_details["attachments_count"] = len(attachments)
         _audit(
             endpoint,
             "ok",
-            details={
-                "to": str(body.get("to_email") or body.get("to") or "").strip(),
-                "is_html": _parse_bool(body.get("is_html"), default=False),
-            },
+            details=audit_details,
             email_addr=normalized_email,
         )
         return jsonify(external_api_service.ok(result, message="message sent"))

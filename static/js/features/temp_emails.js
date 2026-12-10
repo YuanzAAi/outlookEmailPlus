@@ -11,9 +11,181 @@
         let tempEmailMessagesRequestSeq = 0;
         let tempEmailDetailRequestSeq = 0;
         let tempEmailSentRequestSeq = 0;
+        let tempEmailComposeSeq = 0;
+        let tempComposeSendingSeq = 0;
         let tempEmailViewMode = 'inbox';
         let tempEmailSentItems = [];
+        let tempComposeAttachments = [];
         const EDU_MAIL_PROVIDER_NAME = 'edumail';
+        const TEMP_COMPOSE_MAX_ATTACHMENTS = 5;
+        const TEMP_COMPOSE_MAX_SINGLE_BYTES = 10 * 1024 * 1024;
+        const TEMP_COMPOSE_MAX_TOTAL_BYTES = 15 * 1024 * 1024;
+        const TEMP_COMPOSE_BLOCKED_EXTENSIONS = new Set([
+            '.ade', '.adp', '.app', '.asp',
+            '.bas', '.bat',
+            '.cer', '.chm', '.cmd', '.com', '.cpl', '.crt', '.csh',
+            '.der', '.dll',
+            '.exe',
+            '.fxp',
+            '.gadget',
+            '.hlp', '.hta',
+            '.inf', '.ins', '.isp', '.its',
+            '.js', '.jse',
+            '.ksh',
+            '.lib', '.lnk',
+            '.mad', '.maf', '.mag', '.mam', '.maq', '.mar', '.mas', '.mat', '.mau', '.mav', '.maw',
+            '.mda', '.mdb', '.mde', '.mdt', '.mdw', '.mdz',
+            '.msc', '.msh', '.msh1', '.msh2', '.mshxml', '.msh1xml', '.msh2xml', '.msi', '.msp', '.mst',
+            '.ops',
+            '.pcd', '.pif', '.plg', '.prf', '.prg', '.ps1', '.ps1xml', '.ps2', '.ps2xml', '.psc1', '.psc2',
+            '.reg',
+            '.scf', '.scr', '.sct', '.sh', '.shb', '.shs', '.sys',
+            '.tmp',
+            '.url',
+            '.vb', '.vbe', '.vbs', '.vps', '.vsmacros', '.vss', '.vst', '.vsw', '.vxd',
+            '.ws', '.wsc', '.wsf', '.wsh',
+            '.xnk'
+        ]);
+
+        function formatTempAttachmentSize(bytes) {
+            const value = Number(bytes) || 0;
+            if (value < 1024) return `${value} B`;
+            if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+            return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+        }
+
+        function getTempAttachmentExtension(filename) {
+            const cleaned = String(filename || '').trim().replace(/[. ]+$/, '');
+            const dotIndex = cleaned.lastIndexOf('.');
+            if (dotIndex < 0 || dotIndex >= cleaned.length - 1) return '';
+            return cleaned.slice(dotIndex).toLowerCase();
+        }
+
+        function hasTempAttachmentControlChars(value) {
+            for (let i = 0; i < value.length; i++) {
+                const code = value.charCodeAt(i);
+                if (code <= 0x1f || code === 0x7f) return true;
+            }
+            return false;
+        }
+
+        function isTempAttachmentFilenameValid(filename) {
+            const name = String(filename || '').trim();
+            if (!name || name.length > 255) return false;
+            if (name === '.' || name.includes('..') || name.includes('/') || name.includes('\\')) return false;
+            return !hasTempAttachmentControlChars(name);
+        }
+
+        function readFileAsPureBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const result = typeof reader.result === 'string' ? reader.result : '';
+                    const commaIndex = result.indexOf(',');
+                    if (commaIndex < 0) {
+                        reject(new Error('附件编码失败'));
+                        return;
+                    }
+                    resolve(result.slice(commaIndex + 1));
+                };
+                reader.onerror = () => reject(new Error('读取附件失败'));
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function escapeTempHtmlAttr(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        function isTempComposeSending() {
+            return tempComposeSendingSeq !== 0 && tempComposeSendingSeq === tempEmailComposeSeq;
+        }
+
+        function renderTempComposeAttachmentList() {
+            const listEl = document.getElementById('tempComposeAttachmentList');
+            if (!listEl) return;
+            if (!tempComposeAttachments.length) {
+                listEl.innerHTML = '';
+                return;
+            }
+            const sending = isTempComposeSending();
+            const removeLabel = escapeTempHtmlAttr(translateAppTextLocal('移除附件'));
+            const totalSize = tempComposeAttachments.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+            listEl.innerHTML = `
+                <div class="temp-mail-attachment-items">
+                    ${tempComposeAttachments.map((file, index) => `
+                        <span class="temp-mail-attachment-chip">
+                            <span class="temp-mail-attachment-name" title="${escapeTempHtmlAttr(file.name)}">📎 ${escapeHtml(file.name)}</span>
+                            <span class="temp-mail-attachment-size">${escapeHtml(formatTempAttachmentSize(file.size))}</span>
+                            <button type="button" class="temp-mail-attachment-remove" onclick="removeTempComposeAttachment(${index})" title="${removeLabel}" aria-label="${removeLabel}"${sending ? ' disabled' : ''}>×</button>
+                        </span>
+                    `).join('')}
+                </div>
+                <div class="temp-mail-attachment-summary">${translateAppTextLocal('已选')} ${tempComposeAttachments.length}/${TEMP_COMPOSE_MAX_ATTACHMENTS} · ${escapeHtml(formatTempAttachmentSize(totalSize))} / 15 MB</div>
+            `;
+        }
+
+        function handleTempComposeAttachmentSelect(event) {
+            const input = event && event.target ? event.target : null;
+            if (isTempComposeSending()) {
+                if (input) input.value = '';
+                return;
+            }
+            const pickedFiles = input && input.files ? Array.from(input.files) : [];
+            if (!pickedFiles.length) return;
+
+            let totalBytes = tempComposeAttachments.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+            let firstError = '';
+
+            for (const file of pickedFiles) {
+                const filename = String(file.name || '').trim();
+                if (!isTempAttachmentFilenameValid(filename)) {
+                    firstError = firstError || translateAppTextLocal('附件文件名无效或包含非法字符');
+                    continue;
+                }
+                if (!file.size || file.size <= 0) {
+                    firstError = firstError || `${filename}: ${translateAppTextLocal('空文件无法作为附件发送')}`;
+                    continue;
+                }
+                const ext = getTempAttachmentExtension(filename);
+                if (ext && TEMP_COMPOSE_BLOCKED_EXTENSIONS.has(ext)) {
+                    firstError = firstError || `${filename}: ${translateAppTextLocal('不支持发送该类型附件')} (${ext})`;
+                    continue;
+                }
+                if (file.size > TEMP_COMPOSE_MAX_SINGLE_BYTES) {
+                    firstError = firstError || `${filename}: ${translateAppTextLocal('单个附件不能超过 10 MB')}`;
+                    continue;
+                }
+                if (tempComposeAttachments.length >= TEMP_COMPOSE_MAX_ATTACHMENTS) {
+                    firstError = firstError || translateAppTextLocal('最多只能添加 5 个附件');
+                    break;
+                }
+                if (totalBytes + file.size > TEMP_COMPOSE_MAX_TOTAL_BYTES) {
+                    firstError = firstError || translateAppTextLocal('附件总大小不能超过 15 MB');
+                    continue;
+                }
+                tempComposeAttachments.push(file);
+                totalBytes += file.size;
+            }
+
+            if (input) input.value = '';
+            renderTempComposeAttachmentList();
+            if (firstError) {
+                showToast(firstError, 'warning');
+            }
+        }
+
+        function removeTempComposeAttachment(index) {
+            if (isTempComposeSending()) return;
+            if (index < 0 || index >= tempComposeAttachments.length) return;
+            tempComposeAttachments.splice(index, 1);
+            renderTempComposeAttachmentList();
+        }
 
         function getTempEmailOptionsProviderName(providerName = null) {
             const explicitProvider = String(providerName || '').trim();
@@ -540,7 +712,9 @@
             isTrustedMode = false;
             tempEmailViewMode = 'inbox';
             tempEmailSentItems = [];
+            tempComposeAttachments = [];
             tempEmailSentRequestSeq++;
+            tempEmailComposeSeq++;
 
             // Update mailbox page bar (if visible)
             const bar = document.getElementById('currentAccountBar');
@@ -609,9 +783,11 @@
             }
 
             tempEmailViewMode = normalizedMode;
+            tempComposeAttachments = [];
             tempEmailMessagesRequestSeq++;
             tempEmailDetailRequestSeq++;
             tempEmailSentRequestSeq++;
+            tempEmailComposeSeq++;
             currentEmailDetail = null;
             updateTempEmailViewControls();
             configureTempEmailDetailToolbar(normalizedMode);
@@ -648,9 +824,11 @@
             }
 
             tempEmailViewMode = 'compose';
+            tempComposeAttachments = [];
             tempEmailMessagesRequestSeq++;
             tempEmailDetailRequestSeq++;
             tempEmailSentRequestSeq++;
+            tempEmailComposeSeq++;
             currentEmailDetail = null;
             updateTempEmailViewControls();
             configureTempEmailDetailToolbar('compose');
@@ -675,7 +853,7 @@
                     <div class="temp-mail-compose-grid">
                         <div class="form-group">
                             <label class="form-label" for="tempComposeFrom">${translateAppTextLocal('发件邮箱')}</label>
-                            <input class="form-input" id="tempComposeFrom" value="${escapeHtml(currentAccount)}" readonly>
+                            <input class="form-input" id="tempComposeFrom" value="${escapeTempHtmlAttr(currentAccount)}" readonly>
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="tempComposeFromName">${translateAppTextLocal('发件人名称')}</label>
@@ -705,6 +883,14 @@
                         <label class="form-label" for="tempComposeContent">${translateAppTextLocal('正文')}</label>
                         <textarea class="form-input" id="tempComposeContent" maxlength="500000" required></textarea>
                     </div>
+                    <div class="form-group temp-mail-compose-attachments">
+                        <div class="temp-mail-compose-attachments-header">
+                            <label class="form-label" for="tempComposeAttachments">${translateAppTextLocal('附件')}</label>
+                            <span class="temp-mail-compose-attachments-hint">${translateAppTextLocal('最多 5 个，单文件 ≤ 10 MB，总计 ≤ 15 MB')}</span>
+                        </div>
+                        <input class="form-input temp-mail-compose-file-input" id="tempComposeAttachments" type="file" multiple onchange="handleTempComposeAttachmentSelect(event)">
+                        <div class="temp-mail-attachment-list" id="tempComposeAttachmentList"></div>
+                    </div>
                     <div class="temp-mail-compose-actions">
                         <button type="button" class="btn btn-ghost" onclick="switchTempEmailView('inbox')">${translateAppTextLocal('取消')}</button>
                         <button type="submit" class="btn btn-primary" id="tempComposeSendBtn">${translateAppTextLocal('发送')}</button>
@@ -717,8 +903,45 @@
 
         async function sendTempEmailMessage(event) {
             event.preventDefault();
-            if (!currentAccount || tempEmailViewMode !== 'compose') return;
+            if (!currentAccount || !isTempEmailGroup || tempEmailViewMode !== 'compose') return;
+            // 在读取大附件前捕获发件邮箱与写信代际，防止切换邮箱或重开草稿导致错发/误清
+            const mailboxEmail = String(currentAccount || '').trim();
+            if (!mailboxEmail) return;
+            const composeSeq = tempEmailComposeSeq;
+            const isSameComposeSession = () => (
+                composeSeq === tempEmailComposeSeq
+                && isTempEmailGroup
+                && String(currentAccount || '').trim() === mailboxEmail
+                && tempEmailViewMode === 'compose'
+            );
             const sendButton = document.getElementById('tempComposeSendBtn');
+            if (isTempComposeSending() || (sendButton && sendButton.disabled)) return;
+            const selectedFiles = tempComposeAttachments.slice();
+            if (selectedFiles.length > TEMP_COMPOSE_MAX_ATTACHMENTS) {
+                showToast(translateAppTextLocal('最多只能添加 5 个附件'), 'warning');
+                return;
+            }
+            let totalBytes = 0;
+            for (const file of selectedFiles) {
+                if (!file.size || file.size <= 0) {
+                    showToast(`${file.name}: ${translateAppTextLocal('空文件无法作为附件发送')}`, 'warning');
+                    return;
+                }
+                if (file.size > TEMP_COMPOSE_MAX_SINGLE_BYTES) {
+                    showToast(`${file.name}: ${translateAppTextLocal('单个附件不能超过 10 MB')}`, 'warning');
+                    return;
+                }
+                const ext = getTempAttachmentExtension(file.name);
+                if (ext && TEMP_COMPOSE_BLOCKED_EXTENSIONS.has(ext)) {
+                    showToast(`${file.name}: ${translateAppTextLocal('不支持发送该类型附件')} (${ext})`, 'warning');
+                    return;
+                }
+                totalBytes += file.size;
+                if (totalBytes > TEMP_COMPOSE_MAX_TOTAL_BYTES) {
+                    showToast(translateAppTextLocal('附件总大小不能超过 15 MB'), 'warning');
+                    return;
+                }
+            }
             const payload = {
                 from_name: String(document.getElementById('tempComposeFromName')?.value || '').trim(),
                 to_email: String(document.getElementById('tempComposeTo')?.value || '').trim(),
@@ -727,30 +950,98 @@
                 content: String(document.getElementById('tempComposeContent')?.value || ''),
                 is_html: document.getElementById('tempComposeFormat')?.value === 'html'
             };
+            tempComposeSendingSeq = composeSeq;
             if (sendButton) {
                 sendButton.disabled = true;
                 sendButton.textContent = translateAppTextLocal('发送中...');
             }
+            const attachmentInput = document.getElementById('tempComposeAttachments');
+            if (attachmentInput) {
+                attachmentInput.disabled = true;
+            }
+            renderTempComposeAttachmentList();
             try {
-                const mailboxEmail = String(currentAccount || '').trim();
+                if (selectedFiles.length > 0) {
+                    const encodedAttachments = [];
+                    for (const file of selectedFiles) {
+                        const base64Content = await readFileAsPureBase64(file);
+                        const item = {
+                            filename: String(file.name || '').trim(),
+                            content: base64Content
+                        };
+                        if (file.type) {
+                            item.content_type = String(file.type).trim();
+                        }
+                        encodedAttachments.push(item);
+                    }
+                    payload.attachments = encodedAttachments;
+                }
                 const response = await fetch(`/api/temp-emails/${encodeURIComponent(mailboxEmail)}/send`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                const data = await response.json();
-                if (!response.ok || !data.success) {
-                    handleApiError(data, '发送失败');
+                let data = null;
+                try {
+                    data = await response.json();
+                } catch (_) {
+                    data = null;
+                }
+                if (!response.ok || !data || !data.success) {
+                    if (!isSameComposeSession()) {
+                        let backgroundError = translateAppTextLocal('发送失败');
+                        if (data) {
+                            const errObj = data.error || data;
+                            if (window.resolveApiErrorMessage) {
+                                backgroundError = window.resolveApiErrorMessage(errObj, '发送失败', 'Send failed');
+                            } else if (typeof errObj === 'string') {
+                                backgroundError = translateAppTextLocal(errObj);
+                            } else if (errObj && errObj.message) {
+                                backgroundError = String(errObj.message);
+                            }
+                        } else if (response.status === 413) {
+                            backgroundError = translateAppTextLocal('请求体过大，请精简附件大小（总计不超过 15 MB）');
+                        }
+                        showToast(`${mailboxEmail}: ${backgroundError}`, 'error');
+                        return;
+                    }
+                    if (data) {
+                        handleApiError(data, '发送失败');
+                    } else if (response.status === 413) {
+                        showToast(translateAppTextLocal('请求体过大，请精简附件大小（总计不超过 15 MB）'), 'error');
+                    } else {
+                        showToast(translateAppTextLocal('发送失败'), 'error');
+                    }
                     return;
                 }
-                showToast(translateAppTextLocal('邮件已发送'), 'success');
-                switchTempEmailView('sent');
+                if (isSameComposeSession()) {
+                    showToast(translateAppTextLocal('邮件已发送'), 'success');
+                    tempComposeAttachments = [];
+                    switchTempEmailView('sent');
+                } else {
+                    showToast(`${mailboxEmail}: ${translateAppTextLocal('邮件已发送')}`, 'success');
+                }
             } catch (error) {
-                showToast(translateAppTextLocal('发送失败'), 'error');
+                const errMsg = error && error.message ? error.message : translateAppTextLocal('发送失败');
+                if (isSameComposeSession()) {
+                    showToast(errMsg, 'error');
+                } else {
+                    showToast(`${mailboxEmail}: ${errMsg}`, 'error');
+                }
             } finally {
-                if (sendButton && document.body.contains(sendButton)) {
-                    sendButton.disabled = false;
-                    sendButton.textContent = translateAppTextLocal('发送');
+                if (tempComposeSendingSeq === composeSeq) {
+                    tempComposeSendingSeq = 0;
+                }
+                if (isSameComposeSession()) {
+                    if (sendButton && document.body.contains(sendButton)) {
+                        sendButton.disabled = false;
+                        sendButton.textContent = translateAppTextLocal('发送');
+                    }
+                    const currentAttachmentInput = document.getElementById('tempComposeAttachments');
+                    if (currentAttachmentInput) {
+                        currentAttachmentInput.disabled = false;
+                    }
+                    renderTempComposeAttachmentList();
                 }
             }
         }
@@ -824,9 +1115,11 @@
                         isTrustedMode = false;
                         tempEmailViewMode = 'inbox';
                         tempEmailSentItems = [];
+                        tempComposeAttachments = [];
                         tempEmailMessagesRequestSeq++;
                         tempEmailDetailRequestSeq++;
                         tempEmailSentRequestSeq++;
+                        tempEmailComposeSeq++;
                         const currentAccountBar = document.getElementById('currentAccountBar');
                         if (currentAccountBar) currentAccountBar.style.display = 'none';
                         const emptyMailboxHTML = `
@@ -1000,14 +1293,18 @@
                 container.innerHTML = `<div class="empty-state"><span class="empty-icon">✉</span><p>${translateAppTextLocal('暂无已发送邮件')}</p></div>`;
                 return;
             }
-            container.innerHTML = items.map((item, index) => `
+            container.innerHTML = items.map((item, index) => {
+                const attachmentCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
+                const attachmentBadge = attachmentCount > 0 ? ` · 📎 ${attachmentCount}` : '';
+                return `
                 <div class="email-item" onclick="showTempEmailSentDetail(${index})">
                     <div class="email-subject">${escapeHtml(item.subject || translateAppTextLocal('无主题'))}</div>
                     <div class="email-from">${escapeHtml(item.to || item.to_email || translateAppTextLocal('未知收件人'))}</div>
                     <div class="email-preview">${escapeHtml(String(item.content || '').substring(0, 80))}</div>
-                    <div class="email-date">${escapeHtml(item.created_at || '')}</div>
+                    <div class="email-date">${escapeHtml(item.created_at || '')}${attachmentBadge}</div>
                 </div>
-            `).join('');
+            `;
+            }).join('');
         }
 
         function showTempEmailSentDetail(index) {
@@ -1025,7 +1322,8 @@
                 body: item.content || '',
                 body_type: item.body_type || (item.is_html ? 'html' : 'text'),
                 date: item.created_at || '',
-                timestamp: item.timestamp || 0
+                timestamp: item.timestamp || 0,
+                attachments: Array.isArray(item.attachments) ? item.attachments : []
             };
             if (typeof showEmailDetailContainer === 'function') {
                 showEmailDetailContainer({ source: 'temp' });

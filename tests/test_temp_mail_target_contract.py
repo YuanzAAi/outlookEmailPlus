@@ -330,6 +330,250 @@ class TempMailTargetContractTests(unittest.TestCase):
         self.assertEqual(send_mock.call_args.args[0]["kind"], "temp")
         self.assertEqual(send_mock.call_args.kwargs["to_email"], "target@example.com")
 
+    def test_temp_email_send_validates_attachments_and_forwards_valid_payload(self):
+        import base64
+
+        from outlook_web.services.temp_mail_service import TempMailError, TempMailService, _validate_send_attachments
+
+        valid_b64 = base64.b64encode(b"hello attachment").decode("ascii")
+        validated = _validate_send_attachments(
+            [{"filename": "demo.pdf", "content": valid_b64, "content_type": "application/pdf"}]
+        )
+        self.assertEqual(
+            validated,
+            [{"filename": "demo.pdf", "content": valid_b64, "content_type": "application/pdf"}],
+        )
+
+        # 超过 5 个附件
+        with self.assertRaises(TempMailError):
+            _validate_send_attachments([{"filename": f"f{i}.txt", "content": valid_b64} for i in range(6)])
+
+        # 路径穿越、空名、控制字符、危险后缀（含 Resend 禁止的 .ade/.exe 及 .sh）
+        for bad_name in ("", "../secret.txt", "a/b.txt", "a\\b.txt", "bad\x00.txt", "virus.exe", "db.ade", "run.sh"):
+            with self.assertRaises(TempMailError, msg=f"should reject {bad_name!r}"):
+                _validate_send_attachments([{"filename": bad_name, "content": valid_b64}])
+
+        # 非法 Base64、data: 前缀、非规范填充位、空内容
+        for bad_content in ("", "not-base64!", f"data:text/plain;base64,{valid_b64}", "Zh==", "AAA\n"):
+            with self.assertRaises(TempMailError, msg=f"should reject {bad_content!r}"):
+                _validate_send_attachments([{"filename": "note.txt", "content": bad_content}])
+
+        # 单文件超 10 MB
+        oversized_single = base64.b64encode(b"a" * (10 * 1024 * 1024 + 1)).decode("ascii")
+        with self.assertRaises(TempMailError):
+            _validate_send_attachments([{"filename": "big.bin", "content": oversized_single}])
+
+        # 总大小超 15 MB（两个 8 MB 文件）
+        eight_mb = base64.b64encode(b"b" * (8 * 1024 * 1024)).decode("ascii")
+        with self.assertRaises(TempMailError):
+            _validate_send_attachments(
+                [
+                    {"filename": "part1.bin", "content": eight_mb},
+                    {"filename": "part2.bin", "content": eight_mb},
+                ]
+            )
+
+        # 控制器透传 attachments（内部与外部接口均兼容）
+        client = self.app.test_client()
+        self._login(client)
+        attachments = [{"filename": "report.txt", "content": valid_b64, "content_type": "text/plain"}]
+        with patch(
+            "outlook_web.controllers.temp_emails.temp_mail_service.send_message",
+            return_value={"success": True, "status": "ok"},
+        ) as send_mock:
+            resp = client.post(
+                "/api/temp-emails/sender@test.example/send",
+                json={
+                    "to_email": "target@example.com",
+                    "subject": "Attached",
+                    "content": "See file",
+                    "attachments": attachments,
+                },
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(send_mock.call_args.kwargs["attachments"], attachments)
+
+        # 旧 Provider 不声明 attachments 参数时：无附件兼容调用，带附件明确拒绝
+        class _LegacySendProvider:
+            provider_name = "legacy_sender"
+
+            def __init__(self):
+                self.calls = []
+
+            def get_capabilities(self, mailbox=None):
+                return {"send_message": True}
+
+            def send_message(self, mailbox, *, to_email, subject, content, is_html=False, from_name="", to_name=""):
+                self.calls.append((to_email, subject))
+                return {"success": True, "status": "ok"}
+
+        legacy_provider = _LegacySendProvider()
+        mailbox = {
+            "kind": "temp",
+            "email": "legacy@test.example",
+            "source": "custom_domain_temp_mail",
+            "provider_name": "legacy_sender",
+            "meta": {"provider_name": "legacy_sender"},
+        }
+        service = TempMailService(provider_factory=lambda provider_name=None: legacy_provider)
+        ok_res = service.send_message(mailbox, to_email="to@example.com", subject="Hi", content="Body")
+        self.assertTrue(ok_res["success"])
+        with self.assertRaises(TempMailError) as ctx:
+            service.send_message(
+                mailbox,
+                to_email="to@example.com",
+                subject="Hi",
+                content="Body",
+                attachments=attachments,
+            )
+        self.assertEqual(ctx.exception.code, "TEMP_EMAIL_ATTACHMENTS_UNSUPPORTED")
+
+    def test_sync_cf_worker_domains_persists_send_mail_domains(self):
+        client = self.app.test_client()
+        self._login(client)
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+
+            settings_repo.set_setting("cf_worker_base_url", "https://cf.example.test")
+
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_cf_worker_domains",
+            return_value={
+                "success": True,
+                "domains": ["yuangod.cc.cd", "2001928.xyz"],
+                "default_domain": "yuangod.cc.cd",
+                "send_mail_domains": ["yuangod.cc.cd", "2001928.xyz"],
+                "title": "TempMail",
+                "version": "1.10.0",
+            },
+        ):
+            resp = client.post("/api/settings/cf-worker-sync-domains")
+
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["send_mail_domains"], ["yuangod.cc.cd", "2001928.xyz"])
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), ["yuangod.cc.cd", "2001928.xyz"])
+
+        # 旧版 Worker 省略 sendMailDomains 时，手动同步应清空历史残留列表以便回退至默认域名
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_cf_worker_domains",
+            return_value={
+                "success": True,
+                "domains": ["legacy.example.com"],
+                "default_domain": "legacy.example.com",
+                "send_mail_domains": None,
+                "title": "Legacy",
+                "version": "1.5.0",
+            },
+        ):
+            legacy_resp = client.post("/api/settings/cf-worker-sync-domains")
+        self.assertEqual(legacy_resp.status_code, 200)
+        self.assertNotIn("send_mail_domains", legacy_resp.get_json())
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), [])
+
+    def test_settings_put_changing_cf_worker_base_url_clears_send_mail_domains_and_invalidates_cache(self):
+        client = self.app.test_client()
+        self._login(client)
+
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            settings_repo.set_setting("cf_worker_base_url", "https://worker-a.example.test")
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["a.example.test"]')
+            cf_mod.mark_cf_send_mail_domains_refreshed("https://worker-a.example.test")
+            gen_before = cf_mod.get_cf_send_mail_domains_generation()
+
+        resp = client.put("/api/settings", json={"cf_worker_base_url": "https://worker-b.example.test"})
+        self.assertEqual(resp.status_code, 200)
+
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            self.assertEqual(settings_repo.get_cf_worker_base_url(), "https://worker-b.example.test")
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), [])
+            self.assertGreater(cf_mod.get_cf_send_mail_domains_generation(), gen_before)
+            self.assertEqual(cf_mod._SEND_MAIL_DOMAINS_NEXT_REFRESH_AT, {})
+
+    def test_sync_cf_worker_domains_returns_409_if_base_url_changed_mid_flight(self):
+        client = self.app.test_client()
+        self._login(client)
+
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+
+            settings_repo.set_setting("cf_worker_base_url", "https://worker-a.example.test")
+            settings_repo.set_setting("cf_worker_send_mail_domains", "[]")
+
+        def _fetch_and_mutate_url(self_provider, *, timeout=None):
+            from outlook_web.repositories import settings as settings_repo
+
+            settings_repo.set_setting("cf_worker_base_url", "https://worker-b.example.test", commit=True)
+            return {
+                "success": True,
+                "domains": ["a.example.test"],
+                "default_domain": "a.example.test",
+                "send_mail_domains": ["a.example.test"],
+                "title": "A",
+                "version": "1.10.0",
+            }
+
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_cf_worker_domains",
+            new=_fetch_and_mutate_url,
+        ):
+            resp = client.post("/api/settings/cf-worker-sync-domains")
+
+        self.assertEqual(resp.status_code, 409)
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), [])
+
+    def test_sync_cf_worker_domains_returns_409_if_generation_changed_mid_flight(self):
+        client = self.app.test_client()
+        self._login(client)
+
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+
+            settings_repo.set_setting("cf_worker_base_url", "https://worker-a.example.test")
+            settings_repo.set_setting("cf_worker_send_mail_domains", '["fresh.example.test"]')
+
+        def _fetch_with_concurrent_sync(self_provider, *, timeout=None):
+            from outlook_web.services import temp_mail_provider_cf as cf_mod
+
+            # 模拟同 URL 上发生了更新的同步或 X -> Y -> X 切换导致 generation 递增
+            cf_mod.mark_cf_send_mail_domains_refreshed("https://worker-a.example.test")
+            return {
+                "success": True,
+                "domains": ["stale.example.test"],
+                "default_domain": "stale.example.test",
+                "send_mail_domains": ["stale.example.test"],
+                "title": "Stale",
+                "version": "1.10.0",
+            }
+
+        with patch(
+            "outlook_web.services.temp_mail_provider_cf.CloudflareTempMailProvider.get_cf_worker_domains",
+            new=_fetch_with_concurrent_sync,
+        ):
+            resp = client.post("/api/settings/cf-worker-sync-domains")
+
+        self.assertEqual(resp.status_code, 409)
+        with self.app.app_context():
+            from outlook_web.repositories import settings as settings_repo
+
+            self.assertEqual(settings_repo.get_cf_worker_send_mail_domains(), ["fresh.example.test"])
+
     def test_settings_get_returns_temp_mail_contract_fields(self):
         with self.app.app_context():
             from outlook_web.repositories import settings as settings_repo

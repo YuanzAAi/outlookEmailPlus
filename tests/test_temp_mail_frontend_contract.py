@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import shutil
+import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from outlook_web.repositories import temp_emails as temp_emails_repo
@@ -113,6 +116,374 @@ class TempMailFrontendContractTest(unittest.TestCase):
         self.assertEqual(dto["read_capability"], temp_emails_repo.TEMP_MAIL_READ_CAPABILITY)
         self.assertIn("clear_messages", dto["provider_capabilities"])
         self.assertNotIn("provider_jwt", str(dto))
+
+    def test_temp_email_compose_and_sent_detail_attachment_contract(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        temp_js = (repo_root / "static" / "js" / "features" / "temp_emails.js").read_text(encoding="utf-8")
+        emails_js = (repo_root / "static" / "js" / "features" / "emails.js").read_text(encoding="utf-8")
+        main_css = (repo_root / "static" / "css" / "main.css").read_text(encoding="utf-8")
+
+        for token in (
+            'id="tempComposeAttachments"',
+            'id="tempComposeAttachmentList"',
+            "function handleTempComposeAttachmentSelect(",
+            "function removeTempComposeAttachment(",
+            "function escapeTempHtmlAttr(",
+            "function isTempComposeSending(",
+            "function readFileAsPureBase64(",
+            "TEMP_COMPOSE_MAX_ATTACHMENTS = 5",
+            "TEMP_COMPOSE_MAX_SINGLE_BYTES = 10 * 1024 * 1024",
+            "TEMP_COMPOSE_MAX_TOTAL_BYTES = 15 * 1024 * 1024",
+            "'.ade'",
+            "'.exe'",
+            "payload.attachments = encodedAttachments;",
+            "let tempEmailComposeSeq = 0;",
+            "let tempComposeSendingSeq = 0;",
+            "const composeSeq = tempEmailComposeSeq;",
+            "const isSameComposeSession = () => (",
+        ):
+            self.assertIn(token, temp_js)
+
+        # 验证发件邮箱与写信代际计数在读取附件前捕获，避免切换邮箱导致错发或误清
+        fn_start = temp_js.index("async function sendTempEmailMessage(event)")
+        fn_end = temp_js.index("// 清空临时邮箱的所有邮件", fn_start)
+        fn_body = temp_js[fn_start:fn_end]
+        self.assertLess(
+            fn_body.index("const mailboxEmail = String(currentAccount || '').trim();"),
+            fn_body.index("await readFileAsPureBase64(file)"),
+        )
+        self.assertLess(
+            fn_body.index("const composeSeq = tempEmailComposeSeq;"),
+            fn_body.index("await readFileAsPureBase64(file)"),
+        )
+        self.assertIn("if (isSameComposeSession()) {", fn_body)
+        self.assertIn("if (sendButton && document.body.contains(sendButton))", fn_body)
+
+        self.assertIn("email-detail-attachment-chip", emails_js)
+        self.assertIn(".temp-mail-attachment-chip", main_css)
+        self.assertIn(".email-detail-attachment-chip", main_css)
+
+    def test_send_temp_email_message_captures_sender_and_guards_ui_across_mailbox_switch(self):
+        if shutil.which("node") is None:
+            self.skipTest("node is not installed")
+
+        repo_root = Path(__file__).resolve().parents[1]
+        temp_js_path = repo_root / "static" / "js" / "features" / "temp_emails.js"
+
+        node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const filePath = process.argv[2] || process.argv[1];
+const code = fs.readFileSync(filePath, 'utf8');
+
+function createHarness(options = {}) {
+  const sendButton = { disabled: false, textContent: '发送' };
+  const attachmentInput = { disabled: false, value: '' };
+  const attachmentList = { innerHTML: '' };
+  const elements = {
+    tempComposeSendBtn: sendButton,
+    tempComposeAttachments: attachmentInput,
+    tempComposeAttachmentList: attachmentList,
+    tempComposeFromName: { value: 'Origin' },
+    tempComposeTo: { value: 'probe@yuangod.cc.cd', focus() {} },
+    tempComposeToName: { value: 'Probe' },
+    tempComposeSubject: { value: 'Race test' },
+    tempComposeContent: { value: 'Body' },
+    tempComposeFormat: { value: 'text' },
+    tempEmailDetail: { innerHTML: '' },
+    tempEmailMessageList: { innerHTML: '' },
+    tempEmailCurrentName: { textContent: '' },
+    tempEmailViewActions: { style: {} },
+    tempEmailInboxTab: { classList: { toggle() {} } },
+    tempEmailSentTab: { classList: { toggle() {} }, disabled: false },
+    tempEmailComposeBtn: { disabled: false },
+    tempEmailRefreshBtn: { style: {}, disabled: false, textContent: '↻', title: '' },
+    tempEmailClearSentBtn: { style: {} },
+  };
+  const fetchCalls = [];
+  const toasts = [];
+  const apiErrors = [];
+  const viewSwitchCalls = [];
+  let pendingReadResolve = null;
+
+  // 精确模拟 main.js 的 escapeHtml（textContent -> innerHTML 不转义双引号）
+  const simulateMainEscapeHtml = (text) => String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  const context = {
+    console,
+    encodeURIComponent,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Error,
+    Promise,
+    currentAccount: 'alpha@yuangod.cc.cd',
+    isTempEmailGroup: true,
+    currentEmailDetail: null,
+    isTrustedMode: false,
+    accountsCache: {
+      temp: [
+        { email: 'alpha@yuangod.cc.cd', capabilities: { send_message: true, list_sent_messages: true } },
+        { email: 'beta@2001928.xyz', capabilities: { send_message: true, list_sent_messages: true } },
+      ],
+    },
+    groups: [],
+    document: {
+      body: { contains: (node) => node === elements.tempComposeSendBtn },
+      getElementById: (id) => elements[id] || null,
+      querySelectorAll: () => [],
+    },
+    window: {},
+    translateAppTextLocal: (text) => text,
+    escapeHtml: simulateMainEscapeHtml,
+    escapeJs: (text) => String(text || ''),
+    getUiLanguage: () => 'zh',
+    showToast: (msg, type) => toasts.push({ msg, type }),
+    handleApiError: (data, fallback) => {
+      apiErrors.push({ data, fallback });
+      toasts.push({ msg: fallback, type: 'error', data });
+    },
+    stopAllPolls: () => {},
+    resetEmailDetailState: () => {},
+    setTempDetailFocus: () => {},
+    hideEmailDetailContainer: () => {},
+    showEmailDetailContainer: () => {},
+    setEmailDetailToolbarVisibility: () => {},
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, init });
+      if (typeof options.fetchImpl === 'function') {
+        return options.fetchImpl(url, init);
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: { status: 'ok' } }),
+      };
+    },
+  };
+
+  vm.createContext(context);
+  vm.runInContext(code, context, { filename: filePath });
+
+  // 用可控的异步附件读取覆盖 FileReader 包装，便于在 await 期间精准切换邮箱
+  vm.runInContext(`
+    readFileAsPureBase64 = () => new Promise((resolve) => {
+      __setPendingReadResolve(resolve);
+    });
+    const __origSwitchTempEmailView = switchTempEmailView;
+    switchTempEmailView = (mode) => {
+      __recordViewSwitch(mode);
+      return __origSwitchTempEmailView(mode);
+    };
+    loadTempEmailMessages = async () => {};
+    loadTempEmailSentMessages = async () => {};
+    this.__getState = () => ({
+      currentAccount,
+      tempEmailViewMode,
+      tempEmailComposeSeq,
+      sending: isTempComposeSending(),
+      attachmentNames: tempComposeAttachments.map((f) => f.name),
+    });
+    this.__setAttachments = (files) => { tempComposeAttachments = files; renderTempComposeAttachmentList(); };
+    this.__selectFiles = (files) => handleTempComposeAttachmentSelect({ target: { files, value: 'picked' } });
+    this.__removeAttachment = (idx) => removeTempComposeAttachment(idx);
+    this.__renderAttachments = () => renderTempComposeAttachmentList();
+    this.__openCompose = () => openTempEmailCompose();
+    this.__selectTempEmail = (email) => selectTempEmail(email);
+    this.__send = () => sendTempEmailMessage({ preventDefault() {} });
+    this.__replaceSendButton = (btn) => { __setSendButton(btn); };
+  `, Object.assign(context, {
+    __setPendingReadResolve: (fn) => { pendingReadResolve = fn; },
+    __recordViewSwitch: (mode) => viewSwitchCalls.push(mode),
+    __setSendButton: (btn) => { elements.tempComposeSendBtn = btn; },
+  }));
+
+  return {
+    context,
+    fetchCalls,
+    toasts,
+    apiErrors,
+    viewSwitchCalls,
+    sendButton,
+    attachmentInput,
+    attachmentList,
+    elements,
+    resolveRead: (b64) => {
+      if (!pendingReadResolve) throw new Error('readFileAsPureBase64 was not awaited');
+      const fn = pendingReadResolve;
+      pendingReadResolve = null;
+      fn(b64);
+    },
+  };
+}
+
+(async () => {
+  // 场景 1：渲染含双引号的文件名时 title 必须转义双引号，杜绝属性逃逸 XSS
+  const h0 = createHarness();
+  h0.context.__openCompose();
+  h0.context.__setAttachments([{ name: 'x" onmouseover="alert(1)" a=".txt', size: 16, type: 'text/plain' }]);
+  const renderedHtml = h0.attachmentList.innerHTML;
+  const openTagMatch = renderedHtml.match(/<span class="temp-mail-attachment-name"[^>]*>/);
+  if (!openTagMatch) {
+    throw new Error(`attachment name span not found: ${renderedHtml}`);
+  }
+  const openTag = openTagMatch[0];
+  if (openTag !== '<span class="temp-mail-attachment-name" title="x&quot; onmouseover=&quot;alert(1)&quot; a=&quot;.txt">') {
+    throw new Error(`title attribute was not safely escaped: ${openTag}`);
+  }
+  if (openTag.includes('onmouseover="alert(1)"')) {
+    throw new Error(`unescaped attribute breakout found in tag: ${openTag}`);
+  }
+
+  // 场景 2：发送期间锁定附件增删；读取附件期间切换到另一邮箱并开启新草稿，旧成功提示带原发件邮箱且不污染新草稿
+  const h1 = createHarness();
+  h1.context.__openCompose();
+  h1.context.__setAttachments([{ name: 'origin.txt', size: 10, type: 'text/plain' }]);
+
+  const sendPromise = h1.context.__send();
+  await Promise.resolve();
+
+  // 发送中时，当前草稿的附件输入框与移除按钮均被锁定，增删操作应被忽略
+  if (!h1.attachmentInput.disabled) {
+    throw new Error('attachment file input should be disabled while sending');
+  }
+  if (!h1.attachmentList.innerHTML.includes(' disabled>×')) {
+    throw new Error(`remove button should be disabled while sending: ${h1.attachmentList.innerHTML}`);
+  }
+  h1.context.__removeAttachment(0);
+  h1.context.__selectFiles([{ name: 'blocked-during-send.txt', size: 12, type: 'text/plain' }]);
+  if (JSON.stringify(h1.context.__getState().attachmentNames) !== JSON.stringify(['origin.txt'])) {
+    throw new Error(`attachments mutated while sending: ${JSON.stringify(h1.context.__getState().attachmentNames)}`);
+  }
+
+  // 切换到 beta 邮箱并新建草稿、添加新附件（新会话不受旧请求锁定）
+  h1.context.__selectTempEmail('beta@2001928.xyz');
+  h1.context.__openCompose();
+  const newBtn = { disabled: false, textContent: '发送' };
+  h1.context.__replaceSendButton(newBtn);
+  h1.attachmentInput.disabled = false;
+  h1.context.__selectFiles([{ name: 'new-draft.txt', size: 12, type: 'text/plain' }]);
+
+  h1.resolveRead('aGVsbG8=');
+  await sendPromise;
+
+  if (h1.fetchCalls.length !== 1) {
+    throw new Error(`expected 1 fetch call, got ${h1.fetchCalls.length}`);
+  }
+  if (h1.fetchCalls[0].url !== '/api/temp-emails/alpha%40yuangod.cc.cd/send') {
+    throw new Error(`sent with wrong sender URL: ${h1.fetchCalls[0].url}`);
+  }
+  const s1 = h1.context.__getState();
+  if (s1.currentAccount !== 'beta@2001928.xyz') {
+    throw new Error(`unexpected currentAccount: ${s1.currentAccount}`);
+  }
+  if (s1.tempEmailViewMode !== 'compose') {
+    throw new Error(`new compose view was overwritten: ${s1.tempEmailViewMode}`);
+  }
+  if (JSON.stringify(s1.attachmentNames) !== JSON.stringify(['new-draft.txt'])) {
+    throw new Error(`new draft attachments were clobbered: ${JSON.stringify(s1.attachmentNames)}`);
+  }
+  if (h1.viewSwitchCalls.length !== 0) {
+    throw new Error(`switchTempEmailView should not have been called: ${JSON.stringify(h1.viewSwitchCalls)}`);
+  }
+  if (h1.toasts.length !== 1 || h1.toasts[0].msg !== 'alpha@yuangod.cc.cd: 邮件已发送') {
+    throw new Error(`background success toast must identify sender mailbox: ${JSON.stringify(h1.toasts)}`);
+  }
+
+  // 场景 3：切走后后台发信失败，不调用 handleApiError，且错误提示标明原发件邮箱
+  const hErrBg = createHarness({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 502,
+      json: async () => ({ success: false, error: { message: '上游拒绝' } }),
+    }),
+  });
+  hErrBg.context.__openCompose();
+  hErrBg.context.__setAttachments([{ name: 'fail.txt', size: 8, type: 'text/plain' }]);
+  const pErrBg = hErrBg.context.__send();
+  await Promise.resolve();
+  hErrBg.context.__selectTempEmail('beta@2001928.xyz');
+  hErrBg.resolveRead('ZmFpbA==');
+  await pErrBg;
+  if (hErrBg.apiErrors.length !== 0) {
+    throw new Error(`handleApiError should not be called after switching mailbox: ${JSON.stringify(hErrBg.apiErrors)}`);
+  }
+  if (hErrBg.toasts.length !== 1 || hErrBg.toasts[0].msg !== 'alpha@yuangod.cc.cd: 上游拒绝') {
+    throw new Error(`background failure toast must identify sender mailbox: ${JSON.stringify(hErrBg.toasts)}`);
+  }
+
+  // 场景 4：同会话发送失败时，finally 应解锁按钮与附件增删控件
+  const hErrSame = createHarness({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false, error: { message: '临时故障' } }),
+    }),
+  });
+  hErrSame.context.__openCompose();
+  hErrSame.context.__setAttachments([{ name: 'retry.txt', size: 8, type: 'text/plain' }]);
+  const pErrSame = hErrSame.context.__send();
+  await Promise.resolve();
+  hErrSame.resolveRead('cmV0cnk=');
+  await pErrSame;
+  if (hErrSame.sendButton.disabled || hErrSame.attachmentInput.disabled) {
+    throw new Error('controls should be re-enabled after same-session send failure');
+  }
+  hErrSame.context.__removeAttachment(0);
+  if (hErrSame.context.__getState().attachmentNames.length !== 0) {
+    throw new Error('attachment remove should work again after failure unlock');
+  }
+
+  // 场景 5：同一写信会话正常完成时应清空附件并切换到 sent 视图
+  const h2 = createHarness();
+  h2.context.__openCompose();
+  h2.context.__setAttachments([{ name: 'ok.txt', size: 5, type: 'text/plain' }]);
+  const p2 = h2.context.__send();
+  await Promise.resolve();
+  h2.resolveRead('aGVsbG8=');
+  await p2;
+
+  const s2 = h2.context.__getState();
+  if (h2.fetchCalls[0].url !== '/api/temp-emails/alpha%40yuangod.cc.cd/send') {
+    throw new Error(`unexpected normal URL: ${h2.fetchCalls[0].url}`);
+  }
+  if (s2.attachmentNames.length !== 0) {
+    throw new Error(`attachments should be cleared on same session: ${JSON.stringify(s2.attachmentNames)}`);
+  }
+  if (s2.tempEmailViewMode !== 'sent' || h2.viewSwitchCalls[0] !== 'sent') {
+    throw new Error(`expected switch to sent view, got ${s2.tempEmailViewMode}`);
+  }
+  if (h2.toasts.length !== 1 || h2.toasts[0].msg !== '邮件已发送') {
+    throw new Error(`same-session success toast mismatch: ${JSON.stringify(h2.toasts)}`);
+  }
+
+  process.stdout.write('OK');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+
+        result = subprocess.run(
+            ["node", "-e", node_script, "--", str(temp_js_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"node stdout:\n{result.stdout}\nnode stderr:\n{result.stderr}",
+        )
 
 
 if __name__ == "__main__":

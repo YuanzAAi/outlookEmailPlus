@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -250,6 +251,7 @@ def api_get_settings() -> Any:
     # CF Worker 域名与服务配置
     safe_settings["cf_worker_domains"] = settings_repo.get_cf_worker_domains()
     safe_settings["cf_worker_default_domain"] = settings_repo.get_cf_worker_default_domain()
+    safe_settings["cf_worker_send_mail_domains"] = settings_repo.get_cf_worker_send_mail_domains()
     safe_settings["cf_worker_prefix_rules"] = settings_repo.get_cf_worker_prefix_rules()
     cf_admin_key_value = settings_repo.get_cf_worker_admin_key()
     safe_settings["cf_worker_base_url"] = settings_repo.get_cf_worker_base_url()
@@ -479,6 +481,7 @@ def api_update_settings() -> Any:
     updated = []
     errors = []
     scheduler_reload_needed = False
+    cf_worker_base_url_target: str | None = None
     pending_operations: list[Any] = []
 
     def queue_setting_update(key: str, value: str) -> None:
@@ -671,7 +674,7 @@ def api_update_settings() -> Any:
             errors.append("cf_worker_prefix_rules 格式无效")
 
     if "cf_worker_base_url" in data:
-        queue_setting_update("cf_worker_base_url", str(data["cf_worker_base_url"] or "").strip())
+        cf_worker_base_url_target = str(data["cf_worker_base_url"] or "").strip()
         updated.append("CF Worker 地址")
 
     if "cf_worker_admin_key" in data:
@@ -1139,13 +1142,35 @@ def api_update_settings() -> Any:
 
     if updated:
         db = get_db()
+        if cf_worker_base_url_target is not None:
+            from outlook_web.services.temp_mail_provider_cf import (
+                cf_send_mail_domains_write_guard,
+                invalidate_cf_send_mail_domains_cache,
+            )
+
+            write_guard = cf_send_mail_domains_write_guard()
+        else:
+            invalidate_cf_send_mail_domains_cache = None
+            write_guard = nullcontext()
         try:
-            db.execute("BEGIN")
-            for op in pending_operations:
-                result = op()
-                if result is False:
-                    raise RuntimeError("settings_update_failed")
-            db.commit()
+            with write_guard:
+                db.execute("BEGIN")
+                for op in pending_operations:
+                    result = op()
+                    if result is False:
+                        raise RuntimeError("settings_update_failed")
+                cf_worker_base_url_changed = False
+                if cf_worker_base_url_target is not None:
+                    current_cf_base_url = settings_repo.get_cf_worker_base_url().rstrip("/")
+                    if settings_repo.set_setting("cf_worker_base_url", cf_worker_base_url_target, commit=False) is False:
+                        raise RuntimeError("settings_update_failed")
+                    if cf_worker_base_url_target.rstrip("/") != current_cf_base_url:
+                        cf_worker_base_url_changed = True
+                        if settings_repo.set_setting("cf_worker_send_mail_domains", "[]", commit=False) is False:
+                            raise RuntimeError("settings_update_failed")
+                db.commit()
+                if cf_worker_base_url_changed and invalidate_cf_send_mail_domains_cache is not None:
+                    invalidate_cf_send_mail_domains_cache()
         except external_api_keys_repo.ExternalApiKeyNameConflictError:
             try:
                 db.rollback()
@@ -1460,10 +1485,14 @@ def api_sync_cf_worker_domains() -> Any:
 
     返回：{"success": True, "domains": [...], "default_domain": "...", "message": "..."}
     """
-    from outlook_web.services.temp_mail_provider_cf import CloudflareTempMailProvider
-    from outlook_web.services.temp_mail_provider_factory import TempMailProviderFactoryError
+    from outlook_web.services.temp_mail_provider_cf import (
+        CloudflareTempMailProvider,
+        cf_send_mail_domains_write_guard,
+        get_cf_send_mail_domains_generation,
+        mark_cf_send_mail_domains_refreshed,
+    )
 
-    cf_base_url = settings_repo.get_cf_worker_base_url()
+    cf_base_url = settings_repo.get_cf_worker_base_url().rstrip("/")
     if not cf_base_url:
         return _json_error(
             "CF_WORKER_NOT_CONFIGURED",
@@ -1471,6 +1500,7 @@ def api_sync_cf_worker_domains() -> Any:
             status=400,
         )
 
+    start_generation = get_cf_send_mail_domains_generation()
     try:
         provider = CloudflareTempMailProvider()
         result = provider.get_cf_worker_domains()
@@ -1490,6 +1520,8 @@ def api_sync_cf_worker_domains() -> Any:
 
     domains: list[str] = result.get("domains") or []
     default_domain: str = result.get("default_domain") or ""
+    send_mail_domains = result.get("send_mail_domains")
+    normalized_send_mail_domains = send_mail_domains if isinstance(send_mail_domains, list) else []
 
     if not domains:
         return _json_error(
@@ -1508,15 +1540,33 @@ def api_sync_cf_worker_domains() -> Any:
     ]
     db = get_db()
     try:
-        db.execute("BEGIN")
-        settings_repo.set_setting(
-            "cf_worker_domains",
-            __import__("json").dumps(domains_payload, ensure_ascii=False),
-            commit=False,
-        )
-        if default_domain:
-            settings_repo.set_setting("cf_worker_default_domain", default_domain, commit=False)
-        db.commit()
+        with cf_send_mail_domains_write_guard():
+            if (
+                settings_repo.get_cf_worker_base_url().rstrip("/") != cf_base_url
+                or get_cf_send_mail_domains_generation() != start_generation
+            ):
+                return _json_error(
+                    "CF_WORKER_CONFIG_CHANGED",
+                    "CF Worker 配置或同步状态在请求期间已变更，请重试同步",
+                    status=409,
+                )
+            db.execute("BEGIN")
+            if not settings_repo.set_setting(
+                "cf_worker_domains",
+                json.dumps(domains_payload, ensure_ascii=False),
+                commit=False,
+            ):
+                raise RuntimeError("failed to persist cf_worker_domains")
+            if default_domain and not settings_repo.set_setting("cf_worker_default_domain", default_domain, commit=False):
+                raise RuntimeError("failed to persist cf_worker_default_domain")
+            if not settings_repo.set_setting(
+                "cf_worker_send_mail_domains",
+                json.dumps(normalized_send_mail_domains, ensure_ascii=False),
+                commit=False,
+            ):
+                raise RuntimeError("failed to persist cf_worker_send_mail_domains")
+            db.commit()
+            mark_cf_send_mail_domains_refreshed(cf_base_url)
     except Exception as exc:
         try:
             db.rollback()
@@ -1534,16 +1584,17 @@ def api_sync_cf_worker_domains() -> Any:
         None,
         f"cf_worker_domains_synced domains={','.join(domains)} default={default_domain}",
     )
-    return jsonify(
-        {
-            "success": True,
-            "domains": domains,
-            "default_domain": default_domain,
-            "title": result.get("title") or "",
-            "version": result.get("version") or "",
-            "message": f"已同步 {len(domains)} 个域名，默认域名：{default_domain or '（未指定）'}",
-        }
-    )
+    response_payload: dict[str, Any] = {
+        "success": True,
+        "domains": domains,
+        "default_domain": default_domain,
+        "title": result.get("title") or "",
+        "version": result.get("version") or "",
+        "message": f"已同步 {len(domains)} 个域名，默认域名：{default_domain or '（未指定）'}",
+    }
+    if isinstance(send_mail_domains, list):
+        response_payload["send_mail_domains"] = send_mail_domains
+    return jsonify(response_payload)
 
 
 @login_required

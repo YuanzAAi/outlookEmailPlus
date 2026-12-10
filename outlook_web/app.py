@@ -120,6 +120,8 @@ def create_app(*, autostart_scheduler: Optional[bool] = None):
 
         app.secret_key = config.require_secret_key()
         app.config["DATABASE_PATH"] = config.get_database_path()
+        # 允许临时邮箱带附件发信（总附件原始 ≤ 15 MB，Base64 编码后约 20 MB，留出正文与 JSON 封装余量）
+        app.config["MAX_CONTENT_LENGTH"] = 24 * 1024 * 1024
         app.config["PERMANENT_SESSION_LIFETIME"] = 60 * 60 * 24 * 7  # 7 天
         app.config["SESSION_COOKIE_HTTPONLY"] = True
         app.config["SESSION_COOKIE_SAMESITE"] = "Lax"

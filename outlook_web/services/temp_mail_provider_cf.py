@@ -27,10 +27,12 @@ import json
 import logging
 import secrets
 import string
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parseaddr
-from typing import Any
+from typing import Any, Iterator
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -41,6 +43,16 @@ from outlook_web.services.temp_mail_provider_base import TempMailProviderBase, T
 logger = logging.getLogger(__name__)
 
 _CF_REQUEST_TIMEOUT = (7, 12)
+_CF_SEND_WITH_ATTACHMENTS_TIMEOUT = (10, 45)
+_CF_SETTINGS_REFRESH_TIMEOUT = (3, 5)
+_SEND_MAIL_DOMAINS_CACHE_TTL_SECONDS = 240.0
+_SEND_MAIL_DOMAINS_ERROR_BACKOFF_SECONDS = 60.0
+_SEND_MAIL_DOMAINS_WRITE_LOCK = threading.Lock()
+_SEND_MAIL_DOMAINS_REFRESH_LOCK = threading.Lock()
+_SEND_MAIL_DOMAINS_REFRESH_COND = threading.Condition(_SEND_MAIL_DOMAINS_REFRESH_LOCK)
+_SEND_MAIL_DOMAINS_NEXT_REFRESH_AT: dict[str, float] = {}
+_SEND_MAIL_DOMAINS_IN_FLIGHT: set[str] = set()
+_SEND_MAIL_DOMAINS_GENERATION = 0
 _CF_SESSION = requests.Session()
 _CF_SESSION.trust_env = False
 _CF_SESSION.headers.update({"Connection": "keep-alive"})
@@ -193,6 +205,58 @@ def _parse_mime_raw(raw_mime: str) -> dict[str, Any]:
     }
 
 
+def _normalize_send_mail_domains(raw_domains: Any) -> list[str]:
+    if not isinstance(raw_domains, list):
+        return []
+    domains: list[str] = []
+    seen: set[str] = set()
+    for item in raw_domains:
+        name = str(item or "").strip().casefold()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        domains.append(name)
+    return domains
+
+
+@contextmanager
+def cf_send_mail_domains_write_guard() -> Iterator[None]:
+    """协调 cf_worker_base_url / cf_worker_send_mail_domains 的写库与代际更新，绝不在持锁时做网络 I/O。"""
+    with _SEND_MAIL_DOMAINS_WRITE_LOCK:
+        yield
+
+
+def get_cf_send_mail_domains_generation() -> int:
+    with _SEND_MAIL_DOMAINS_REFRESH_LOCK:
+        return _SEND_MAIL_DOMAINS_GENERATION
+
+
+def invalidate_cf_send_mail_domains_cache(base_url: str | None = None) -> None:
+    """递增配置/同步代际号并失效 TTL，确保此前进行中的后台刷新结果不会回写覆盖。"""
+    global _SEND_MAIL_DOMAINS_GENERATION
+    normalized = str(base_url or "").strip().rstrip("/")
+    with _SEND_MAIL_DOMAINS_REFRESH_LOCK:
+        _SEND_MAIL_DOMAINS_GENERATION += 1
+        if normalized:
+            _SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.pop(normalized, None)
+        else:
+            _SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.clear()
+
+
+def mark_cf_send_mail_domains_refreshed(
+    base_url: str,
+    *,
+    ttl: float = _SEND_MAIL_DOMAINS_CACHE_TTL_SECONDS,
+) -> None:
+    global _SEND_MAIL_DOMAINS_GENERATION
+    normalized = str(base_url or "").strip().rstrip("/")
+    if not normalized:
+        return
+    with _SEND_MAIL_DOMAINS_REFRESH_LOCK:
+        _SEND_MAIL_DOMAINS_GENERATION += 1
+        _SEND_MAIL_DOMAINS_NEXT_REFRESH_AT[normalized] = time.monotonic() + ttl
+
+
 def _normalize_domain_entries(raw_domains: Any, default_domain: str) -> list[dict[str, Any]]:
     domains: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -266,6 +330,7 @@ class CloudflareTempMailProvider(TempMailProviderBase):
 
     def _request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
         normalized_method = str(method or "GET").upper()
+        timeout = kwargs.pop("timeout", _CF_REQUEST_TIMEOUT)
         attempts = 2 if normalized_method in {"GET", "HEAD"} else 1
         last_error: requests.RequestException | None = None
         for attempt in range(attempts):
@@ -273,7 +338,7 @@ class CloudflareTempMailProvider(TempMailProviderBase):
                 response = _CF_SESSION.request(
                     normalized_method,
                     f"{self._base_url()}{path}",
-                    timeout=_CF_REQUEST_TIMEOUT,
+                    timeout=timeout,
                     **kwargs,
                 )
             except requests.Timeout:
@@ -335,11 +400,123 @@ class CloudflareTempMailProvider(TempMailProviderBase):
                 meta = {}
         return str(meta.get("provider_mailbox_id") or "").strip()
 
+    def is_send_mail_domains_refresh_due(self) -> bool:
+        """判断是否已过缓存 TTL 且当前无进行中的刷新（纯内存短锁，不触发网络 I/O）。"""
+        base_url = self._base_url()
+        if not base_url:
+            return False
+        now = time.monotonic()
+        with _SEND_MAIL_DOMAINS_REFRESH_LOCK:
+            if base_url in _SEND_MAIL_DOMAINS_IN_FLIGHT:
+                return False
+            return now >= _SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.get(base_url, 0.0)
+
+    def refresh_send_mail_domains(
+        self,
+        *,
+        force: bool = False,
+        wait_in_flight: bool = False,
+        wait_timeout: float | None = None,
+    ) -> list[str]:
+        """按短 TTL 从 CF Worker /open_api/settings 静默刷新已启用发信域名，失败时降级返回本地配置。"""
+        base_url = self._base_url()
+        if not base_url:
+            return settings_repo.get_cf_worker_send_mail_domains()
+
+        effective_wait_timeout = (
+            float(_CF_SETTINGS_REFRESH_TIMEOUT[0] + _CF_SETTINGS_REFRESH_TIMEOUT[1])
+            if wait_timeout is None
+            else max(0.0, float(wait_timeout))
+        )
+        should_refresh = False
+        start_generation = 0
+        with _SEND_MAIL_DOMAINS_REFRESH_COND:
+            if force:
+                while base_url in _SEND_MAIL_DOMAINS_IN_FLIGHT:
+                    _SEND_MAIL_DOMAINS_REFRESH_COND.wait()
+                should_refresh = True
+            else:
+                if wait_in_flight and base_url in _SEND_MAIL_DOMAINS_IN_FLIGHT:
+                    deadline = time.monotonic() + effective_wait_timeout
+                    while base_url in _SEND_MAIL_DOMAINS_IN_FLIGHT:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        _SEND_MAIL_DOMAINS_REFRESH_COND.wait(timeout=remaining)
+                now = time.monotonic()
+                if base_url not in _SEND_MAIL_DOMAINS_IN_FLIGHT and now >= _SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.get(
+                    base_url, 0.0
+                ):
+                    should_refresh = True
+            if should_refresh:
+                _SEND_MAIL_DOMAINS_IN_FLIGHT.add(base_url)
+                start_generation = _SEND_MAIL_DOMAINS_GENERATION
+
+        if not should_refresh:
+            return settings_repo.get_cf_worker_send_mail_domains()
+
+        refresh_succeeded = False
+        stale = False
+        refreshed_domains: list[str] | None = None
+        try:
+            result = self.get_cf_worker_domains(timeout=_CF_SETTINGS_REFRESH_TIMEOUT)
+            if result.get("success"):
+                raw_send_mail_domains = result.get("send_mail_domains")
+                # 旧版 Worker 省略 sendMailDomains 时清空本地列表，确保能正确回退至 cf_worker_default_domain
+                normalized_domains = (
+                    _normalize_send_mail_domains(raw_send_mail_domains) if isinstance(raw_send_mail_domains, list) else []
+                )
+                with _SEND_MAIL_DOMAINS_WRITE_LOCK:
+                    with _SEND_MAIL_DOMAINS_REFRESH_LOCK:
+                        generation_current = _SEND_MAIL_DOMAINS_GENERATION == start_generation
+                    current_base_url = self._base_url()
+                    if not generation_current or current_base_url != base_url:
+                        stale = True
+                    else:
+                        persisted = settings_repo.set_setting(
+                            "cf_worker_send_mail_domains",
+                            json.dumps(normalized_domains, ensure_ascii=False),
+                            commit=True,
+                        )
+                        if persisted:
+                            refreshed_domains = normalized_domains
+                            refresh_succeeded = True
+                        else:
+                            logger.warning("[cf_provider] failed to persist cf_worker_send_mail_domains")
+        except Exception as exc:
+            logger.debug("[cf_provider] silent send_mail_domains refresh failed err=%s", exc)
+        finally:
+            with _SEND_MAIL_DOMAINS_REFRESH_COND:
+                if _SEND_MAIL_DOMAINS_GENERATION == start_generation and not stale:
+                    delay = (
+                        _SEND_MAIL_DOMAINS_CACHE_TTL_SECONDS if refresh_succeeded else _SEND_MAIL_DOMAINS_ERROR_BACKOFF_SECONDS
+                    )
+                    next_at = time.monotonic() + delay
+                    if refresh_succeeded:
+                        _SEND_MAIL_DOMAINS_NEXT_REFRESH_AT[base_url] = next_at
+                    else:
+                        _SEND_MAIL_DOMAINS_NEXT_REFRESH_AT[base_url] = max(
+                            _SEND_MAIL_DOMAINS_NEXT_REFRESH_AT.get(base_url, 0.0),
+                            next_at,
+                        )
+                _SEND_MAIL_DOMAINS_IN_FLIGHT.discard(base_url)
+                _SEND_MAIL_DOMAINS_REFRESH_COND.notify_all()
+
+        if refreshed_domains is not None:
+            return refreshed_domains
+        return settings_repo.get_cf_worker_send_mail_domains()
+
     def get_capabilities(self, mailbox: dict[str, Any] | None = None) -> dict[str, bool]:
         email_addr = self._coerce_email(mailbox or {})
         domain = email_addr.rsplit("@", 1)[1].casefold() if "@" in email_addr else ""
-        default_domain = str(settings_repo.get_cf_worker_default_domain() or "").strip().casefold()
-        can_send = bool(domain and default_domain and domain == default_domain)
+        can_send = False
+        if domain:
+            send_mail_domains = _normalize_send_mail_domains(settings_repo.get_cf_worker_send_mail_domains())
+            if send_mail_domains:
+                can_send = domain in send_mail_domains
+            else:
+                default_domain = str(settings_repo.get_cf_worker_default_domain() or "").strip().casefold()
+                can_send = bool(default_domain and domain == default_domain)
         return {
             "send_message": can_send,
             "list_sent_messages": True,
@@ -569,23 +746,39 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             base_url = self._base_url()
             if base_url:
                 try:
+                    start_generation = get_cf_send_mail_domains_generation()
                     sync_result = self.get_cf_worker_domains()
                     if sync_result.get("success") and (sync_result.get("domains") or []):
                         domains: list[str] = sync_result.get("domains") or []
                         default_domain: str = str(sync_result.get("default_domain") or "").strip()
                         domains_payload = [{"name": d, "enabled": True} for d in domains if str(d or "").strip()]
                         if domains_payload:
-                            settings_repo.set_setting(
-                                "cf_worker_domains",
-                                json.dumps(domains_payload, ensure_ascii=False),
-                                commit=True,
+                            synced_send_mail_domains = sync_result.get("send_mail_domains")
+                            normalized_send_mail_domains = (
+                                _normalize_send_mail_domains(synced_send_mail_domains)
+                                if isinstance(synced_send_mail_domains, list)
+                                else []
                             )
-                            if default_domain:
-                                settings_repo.set_setting(
-                                    "cf_worker_default_domain",
-                                    default_domain,
-                                    commit=True,
-                                )
+                            with _SEND_MAIL_DOMAINS_WRITE_LOCK:
+                                if get_cf_send_mail_domains_generation() == start_generation and self._base_url() == base_url:
+                                    settings_repo.set_setting(
+                                        "cf_worker_domains",
+                                        json.dumps(domains_payload, ensure_ascii=False),
+                                        commit=True,
+                                    )
+                                    if default_domain:
+                                        settings_repo.set_setting(
+                                            "cf_worker_default_domain",
+                                            default_domain,
+                                            commit=True,
+                                        )
+                                    persisted_send_mail = settings_repo.set_setting(
+                                        "cf_worker_send_mail_domains",
+                                        json.dumps(normalized_send_mail_domains, ensure_ascii=False),
+                                        commit=True,
+                                    )
+                                    if persisted_send_mail:
+                                        mark_cf_send_mail_domains_refreshed(base_url)
                             # 重新读取一次，确保后续逻辑使用最新配置（并避免重复回源）
                             cf_domains = settings_repo.get_cf_worker_domains()
                             cf_default_domain = settings_repo.get_cf_worker_default_domain()
@@ -1040,6 +1233,7 @@ class CloudflareTempMailProvider(TempMailProviderBase):
         is_html: bool = False,
         from_name: str = "",
         to_name: str = "",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         email_addr = self._coerce_email(mailbox)
         if not self.get_capabilities(mailbox).get("send_message"):
@@ -1048,20 +1242,27 @@ class CloudflareTempMailProvider(TempMailProviderBase):
                 "当前临时邮箱域名未启用发信",
                 data={"email": email_addr},
             )
+        payload: dict[str, Any] = {
+            "from_name": str(from_name or "").strip(),
+            "from_mail": email_addr,
+            "to_name": str(to_name or "").strip(),
+            "to_mail": str(to_email or "").strip(),
+            "subject": str(subject or "").strip(),
+            "content": str(content or ""),
+            "is_html": bool(is_html),
+        }
+        request_kwargs: dict[str, Any] = {
+            "headers": self._admin_headers(),
+            "json": payload,
+        }
+        if attachments:
+            payload["attachments"] = attachments
+            request_kwargs["timeout"] = _CF_SEND_WITH_ATTACHMENTS_TIMEOUT
         resp = self._read_request(
             "POST",
             "/admin/send_mail",
             operation="发送邮件",
-            headers=self._admin_headers(),
-            json={
-                "from_name": str(from_name or "").strip(),
-                "from_mail": email_addr,
-                "to_name": str(to_name or "").strip(),
-                "to_mail": str(to_email or "").strip(),
-                "subject": str(subject or "").strip(),
-                "content": str(content or ""),
-                "is_html": bool(is_html),
-            },
+            **request_kwargs,
         )
         if not resp.ok:
             self._raise_http_error(resp, operation="发送邮件")
@@ -1141,9 +1342,27 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             content = str((first_content or {}).get("value") or "")
             is_html = str((first_content or {}).get("type") or "").lower() != "text/plain"
 
+        raw_attachments = payload.get("attachments")
+        attachments: list[dict[str, Any]] = []
+        if isinstance(raw_attachments, list):
+            for item in raw_attachments:
+                if not isinstance(item, dict):
+                    continue
+                filename = str(item.get("filename") or "").strip()
+                if not filename:
+                    continue
+                att_meta: dict[str, Any] = {"filename": filename}
+                content_type = str(item.get("content_type") or "").strip()
+                if content_type:
+                    att_meta["content_type"] = content_type
+                size = _safe_int(item.get("size"), 0)
+                if size > 0:
+                    att_meta["size"] = size
+                attachments.append(att_meta)
+
         created_at = str(row.get("created_at") or "")
         raw_id = str(row.get("id") or "").strip()
-        return {
+        normalized: dict[str, Any] = {
             "id": f"cf_sent_{raw_id}" if raw_id else "",
             "from": str(row.get("address") or "").strip(),
             "to": f"{to_name} <{to_email}>" if to_name else to_email,
@@ -1156,6 +1375,9 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             "created_at": created_at,
             "timestamp": _iso_to_timestamp(created_at) if created_at else 0,
         }
+        if attachments:
+            normalized["attachments"] = attachments
+        return normalized
 
     def delete_sent_message(self, mailbox: dict[str, Any], message_id: str) -> bool:
         raw_id = str(message_id or "")
@@ -1197,14 +1419,14 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             logger.warning("[cf_provider] clear_sent_messages failed err=%s", exc)
             return False
 
-    def get_cf_worker_domains(self) -> dict[str, Any]:
+    def get_cf_worker_domains(self, *, timeout: tuple[float, float] | None = None) -> dict[str, Any]:
         """
         查询 CF Worker 的 GET /open_api/settings 接口，
         获取 CF Worker 上配置的可用域名列表（无需鉴权，公开接口）。
 
         返回格式：
         - 成功：{"success": True, "domains": ["a.com", "b.com"], "default_domain": "a.com",
-                  "title": "...", "version": "..."}
+                  "send_mail_domains": ["a.com"], "title": "...", "version": "..."}
         - 失败：{"success": False, "error": "...", "error_code": "..."}
 
         用途：管理员可通过此接口将 CF Worker 的实际域名配置同步到本地 settings 表，
@@ -1219,7 +1441,10 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             }
 
         try:
-            resp = self._request("GET", "/open_api/settings")
+            if timeout is not None:
+                resp = self._request("GET", "/open_api/settings", timeout=timeout)
+            else:
+                resp = self._request("GET", "/open_api/settings")
         except requests.Timeout:
             return {
                 "success": False,
@@ -1252,6 +1477,10 @@ class CloudflareTempMailProvider(TempMailProviderBase):
         # CF Worker open_api/settings 返回 domains 列表（v1.5.0+）
         raw_domains: list[Any] = data.get("domains") or data.get("defaultDomains") or []
         default_domains: list[Any] = data.get("defaultDomains") or []
+        raw_send_mail_domains = data.get("sendMailDomains")
+        send_mail_domains = (
+            _normalize_send_mail_domains(raw_send_mail_domains) if isinstance(raw_send_mail_domains, list) else None
+        )
 
         # 过滤有效域名
         domains = [str(d).strip() for d in raw_domains if str(d or "").strip()]
@@ -1266,6 +1495,7 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             "success": True,
             "domains": domains,
             "default_domain": default_domain,
+            "send_mail_domains": send_mail_domains,
             "title": str(data.get("title") or ""),
             "version": str(data.get("version") or ""),
             "raw": data,
