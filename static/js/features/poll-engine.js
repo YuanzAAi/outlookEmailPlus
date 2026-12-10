@@ -49,7 +49,7 @@
 
         function _handlePollError(email, state) {
             state.isPolling = false;
-            if (!pollMap.has(email)) return;
+            if (pollMap.get(email) !== state) return;
             state.pollCount = (state.pollCount || 0) + 1;
             state.errorCount = (state.errorCount || 0) + 1;
             if (state.errorCount >= 3) {
@@ -59,6 +59,7 @@
 
         function _notifyNewEmailAndStop(email, state) {
             state.isPolling = false;
+            if (pollMap.get(email) !== state) return;
             if (typeof showToast === 'function') {
                 showToast(pollT('发现新邮件'), 'success', null, POLL_TOAST_DURATION);
             }
@@ -124,7 +125,8 @@
         }
 
         function pollSingleEmail(email, state) {
-            if (!pollMap.has(email)) return;
+            // 以对象身份判断：同一邮箱重新开始监听后，旧 state 的回调全部作废
+            if (pollMap.get(email) !== state) return;
 
             if (state.isPolling) return;
 
@@ -147,7 +149,7 @@
             Promise.allSettled([
                 fetch('/api/emails/' + encodeURIComponent(email) + '?folder=inbox')
             ]).then(function(results) {
-                if (!pollMap.has(email)) { state.isPolling = false; return; }
+                if (pollMap.get(email) !== state) { state.isPolling = false; return; }
 
                 if (results.some(function(r) { return r.status === 'fulfilled' && r.value && r.value.status === 404; })) {
                     state.isPolling = false;
@@ -160,7 +162,7 @@
                         ? r.value.json().catch(function() { return null; })
                         : Promise.resolve(null);
                 })).then(function(dataArray) {
-                    if (!pollMap.has(email)) { state.isPolling = false; return; }
+                    if (pollMap.get(email) !== state) { state.isPolling = false; return; }
 
                     var hasSuccess = false;
                     var allIds = new Set();
@@ -208,6 +210,7 @@
                     fetch('/api/emails/' + encodeURIComponent(email) + '/verification?field=code')
                         .then(function(r) { return r.ok ? r.json() : null; })
                         .then(function(res) {
+                            if (pollMap.get(email) !== state) { state.isPolling = false; return; }
                             if (res && res.success && res.data && res.data.verification_code) {
                                 var code = res.data.verification_code;
                                 state.isPolling = false;
@@ -271,6 +274,7 @@
                 results.forEach(function(r) {
                     if (r.status === 'fulfilled' && r.value && r.value.ok) {
                         r.value.json().then(function(payload) {
+                            if (pollMap.get(email) !== state) return;
                             if (payload && payload.emails && Array.isArray(payload.emails)) {
                                 payload.emails.forEach(function(e) { if (e && e.id) state.baselineIds.add(e.id); });
                             }
@@ -281,7 +285,7 @@
                     }
                 });
 
-                if (!pollMap.has(email)) return;
+                if (pollMap.get(email) !== state) return;
 
                 // 触发 UI 回调和倒计时（先于首次轮询，让用户立即看到状态变化）
                 if (_pollUICallbacks.onPollStart) {
@@ -291,7 +295,7 @@
 
                 // 立即执行首次轮询（150ms 延迟，确保 baseline 微任务完成），后续按间隔继续
                 setTimeout(function() {
-                    if (pollMap.has(email)) pollSingleEmail(email, state);
+                    if (pollMap.get(email) === state) pollSingleEmail(email, state);
                 }, POLL_INITIAL_DELAY_MS);
 
                 state.timer = setInterval(function() { pollSingleEmail(email, state); }, state.intervalSec * 1000);

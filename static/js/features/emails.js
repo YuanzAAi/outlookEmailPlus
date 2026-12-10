@@ -2,6 +2,9 @@
 
         // 模块内变量：存储上次获取邮件失败的错误详情
         let lastFetchErrorDetails = {};
+        // 列表/详情请求序号：响应返回时用于丢弃已过期的请求
+        let emailListRequestSeq = 0;
+        let emailDetailRequestSeq = 0;
 
         function resolveEmailSortTimestamp(email) {
             const rawDate = email && (email.receivedDateTime || email.date || email.created_at || email.received_at);
@@ -73,6 +76,9 @@
             selectedEmailIds.clear();
             updateEmailBatchActionBar();
 
+            // 每次加载都使在途的列表/加载更多请求失效
+            const requestSeq = ++emailListRequestSeq;
+
             // 检查缓存
             const cacheKey = `${email}_${currentFolder}`;
             const requestFolder = currentFolder;
@@ -117,6 +123,14 @@
                 );
                 const data = await response.json();
 
+                // 已被更新的加载请求取代：直接丢弃，避免旧结果覆盖新列表或缓存
+                if (requestSeq !== emailListRequestSeq) return;
+                // 已切换文件夹：只写缓存不渲染，避免列表与当前视图错配
+                if (currentAccount !== email || currentFolder !== requestFolder) {
+                    if (data.success) applyEmailListResult(email, requestFolder, data, { onlyIfCurrent: true });
+                    return;
+                }
+
                 if (data.success) {
                     applyEmailListResult(email, requestFolder, data);
                 } else {
@@ -140,18 +154,21 @@
                 }
             } catch (error) {
                 console.error('加载邮件列表失败:', error);
+                if (requestSeq !== emailListRequestSeq || currentAccount !== email) return;
                 container.innerHTML = `
                     <div class="empty-state">
                         <span class="empty-icon">⚠️</span><p>${translateAppTextLocal('网络错误，请重试')}</p>
                     </div>
                 `;
             } finally {
-                // 启用按钮
-                if (refreshBtn) {
-                    refreshBtn.disabled = false;
-                    refreshBtn.textContent = translateAppTextLocal('获取邮件');
+                // 仅最新请求结束时恢复按钮，避免旧请求提前解锁
+                if (requestSeq === emailListRequestSeq) {
+                    if (refreshBtn) {
+                        refreshBtn.disabled = false;
+                        refreshBtn.textContent = translateAppTextLocal('获取邮件');
+                    }
+                    folderTabs.forEach(tab => tab.disabled = false);
                 }
-                folderTabs.forEach(tab => tab.disabled = false);
             }
         }
 
@@ -191,13 +208,13 @@
                     <div class="email-checkbox-wrapper" onclick="event.stopPropagation(); toggleEmailSelection('${email.id}')">
                         <input type="checkbox" class="email-checkbox" ${isChecked ? 'checked' : ''} style="pointer-events: none;">
                     </div>
-                    <div class="email-avatar">${initial}</div>
+                    <div class="email-avatar">${escapeHtml(initial)}</div>
                     <div class="email-meta">
                         <div class="email-from">${escapeHtml(email.from)}</div>
                         <div class="email-subject">${escapeHtml(email.subject || '无主题')}</div>
                         <div class="email-preview">${escapeHtml(email.body_preview || '')}</div>
                     </div>
-                    <div class="email-time">${formatDate(email.date)}</div>
+                    <div class="email-time">${escapeHtml(formatDate(email.date))}</div>
                 </div>
             `}).join('');
 
@@ -581,9 +598,15 @@
             const container = refs.container;
             container.innerHTML = '<div class="loading-overlay"><span class="spinner"></span></div>';
 
+            const requestSeq = ++emailDetailRequestSeq;
+            const requestAccount = currentAccount;
+            const isStaleDetail = () => requestSeq !== emailDetailRequestSeq || currentAccount !== requestAccount;
+
             try {
                 const response = await fetch(`/api/email/${encodeURIComponent(currentAccount)}/${encodeURIComponent(messageId)}?method=${currentMethod}&folder=${currentFolder}`);
                 const data = await response.json();
+                // 用户已点开其它邮件或切换账号时丢弃旧响应，避免详情与高亮项错配
+                if (isStaleDetail()) return;
 
                 if (data.success) {
                     currentEmailDetail = data.email;
@@ -608,6 +631,7 @@
                 }
             } catch (error) {
                 console.error('加载邮件详情失败:', error);
+                if (isStaleDetail()) return;
                 container.innerHTML = `
                     <div class="empty-state">
                         <span class="empty-icon">⚠️</span><p>网络错误，请重试 (${escapeHtml(error.message || '')})</p>
@@ -727,7 +751,7 @@
                         ` : ''}
                         <div class="email-detail-meta-row">
                             <span class="email-detail-meta-label">时间</span>
-                            <span class="email-detail-meta-value">${formatDate(email.date)}</span>
+                            <span class="email-detail-meta-value">${escapeHtml(formatDate(email.date))}</span>
                         </div>
                         ${attachmentsMetaRow}
                     </div>

@@ -1,10 +1,23 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import os
 from typing import Optional
 
 _APP_INSTANCE = None
+
+
+def _compute_static_assets_digest(static_folder: Optional[str]) -> str:
+    digest = hashlib.sha1()
+    if static_folder and os.path.isdir(static_folder):
+        for root, dirs, files in os.walk(static_folder):
+            dirs.sort()
+            for name in sorted(files):
+                if name.endswith((".js", ".css")):
+                    with open(os.path.join(root, name), "rb") as fh:
+                        digest.update(fh.read())
+    return digest.hexdigest()[:10]
 
 
 def create_app(*, autostart_scheduler: Optional[bool] = None):
@@ -111,10 +124,15 @@ def create_app(*, autostart_scheduler: Optional[bool] = None):
         # 注入版本号到所有模板（用于 UI 显示）
         from outlook_web import __version__ as APP_VERSION
 
+        # 静态资源版本：版本号 + JS/CSS 内容摘要。静态文件按 ?v= 长期缓存，
+        # 仅靠版本号时同版本内的前端改动会被浏览器旧缓存挡住。
+        STATIC_VERSION = f"{APP_VERSION}.{_compute_static_assets_digest(app.static_folder)}"
+
         @app.context_processor
         def inject_app_version():
             return {
                 "APP_VERSION": APP_VERSION,
+                "STATIC_VERSION": STATIC_VERSION,
                 "OAUTH_TOOL_ENABLED": app_config.get_oauth_tool_enabled(),
             }
 

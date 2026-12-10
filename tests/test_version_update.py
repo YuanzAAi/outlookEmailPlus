@@ -621,14 +621,14 @@ class CSSStyleTests(unittest.TestCase):
         self.assertIn("top: 0", block)
 
     def test_banner_zindex_high(self):
-        """Banner z-index 足够高"""
+        """Banner z-index 高于普通弹窗，且低于全屏邮件弹层（2000）"""
         client = self.app.test_client()
         resp = client.get("/static/css/main.css")
         css = resp.get_data(as_text=True)
         idx = css.index(".version-update-banner")
         block_end = css.index("}", idx)
         block = css[idx:block_end]
-        self.assertIn("z-index: 9999", block)
+        self.assertIn("z-index: 1500", block)
 
     def test_dnone_display_none(self):
         """.version-update-banner.d-none 使用 display: none"""

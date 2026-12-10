@@ -3,6 +3,8 @@
         // 选择账号
         function selectAccount(email) {
             currentAccount = email;
+            // 切换账号会重置详情区，使在途的详情请求失效
+            if (typeof emailDetailRequestSeq !== 'undefined') emailDetailRequestSeq++;
             isTempEmailGroup = false;
             currentFolder = 'inbox';
             currentMethod = 'graph';
@@ -14,7 +16,7 @@
             document.querySelectorAll('.account-card').forEach(item => {
                 item.classList.remove('active');
                 const emailEl = item.querySelector('.account-email');
-                if (emailEl && emailEl.textContent.includes(email)) {
+                if (emailEl && emailEl.textContent.trim() === email) {
                     item.classList.add('active');
                 }
             });
@@ -81,10 +83,13 @@
                 if (!alreadyPolling) {
                     Promise.resolve(initialLoad).finally(function () {
                         if (currentAccount !== email) return;
-                        startPoll(email, {
+                        var pollOptions = {
                             baselineEmails: Array.isArray(currentEmails) ? currentEmails : [],
                             skipInitialFetch: true
-                        });
+                        };
+                        // 首次加载失败时没有基线，交给轮询引擎自行拉取，避免把旧邮件当作新邮件
+                        if (!pollOptions.baselineEmails.length) pollOptions = {};
+                        startPoll(email, pollOptions);
                     });
                 }
             }

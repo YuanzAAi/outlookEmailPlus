@@ -980,7 +980,11 @@
             if (isLoadingMore || !hasMoreEmails) return;
 
             isLoadingMore = true;
-            currentSkip += 20; // 每页20封
+            // 记录发起时的上下文，成功且上下文未变时才提交分页偏移（每页20封）
+            const requestAccount = currentAccount;
+            const requestFolder = currentFolder;
+            const requestGeneration = typeof emailListRequestSeq !== 'undefined' ? emailListRequestSeq : 0;
+            const nextSkip = currentSkip + 20;
 
             // 在列表底部显示加载状态
             const emailList = document.getElementById('emailList');
@@ -1000,11 +1004,20 @@
 
             try {
                 const response = await fetch(
-                    `/api/emails/${encodeURIComponent(currentAccount)}?method=${currentMethod}&folder=${currentFolder}&skip=${currentSkip}&top=20`
+                    `/api/emails/${encodeURIComponent(requestAccount)}?method=${currentMethod}&folder=${requestFolder}&skip=${nextSkip}&top=20`
                 );
                 const data = await response.json();
 
+                // 期间切换了账号/文件夹或列表被刷新重置：丢弃本页结果
+                const currentGeneration = typeof emailListRequestSeq !== 'undefined' ? emailListRequestSeq : 0;
+                if (currentAccount !== requestAccount || currentFolder !== requestFolder || currentGeneration !== requestGeneration) {
+                    const staleLoadingEl = document.getElementById('loadingMore');
+                    if (staleLoadingEl) staleLoadingEl.remove();
+                    return;
+                }
+
                 if (data.success && data.emails.length > 0) {
+                    currentSkip = nextSkip;
                     // 追加新邮件到列表
                     const mergedEmails = currentEmails.concat(data.emails || []);
                     currentEmails = (typeof sortEmailsByNewestFirst === 'function')
@@ -1030,6 +1043,10 @@
                             emailListCache[cacheKey].skip = currentSkip;
                         }
                     }
+                } else if (!data.success) {
+                    const loadingEl = document.getElementById('loadingMore');
+                    if (loadingEl) loadingEl.remove();
+                    showToast(translateAppTextLocal('加载失败'), 'error');
                 } else {
                     hasMoreEmails = false;
                     // 显示"没有更多邮件"
@@ -1466,19 +1483,26 @@ ${details}
             return false;
         }
 
+        // 结果用于双引号 HTML 属性内的单引号 JS 字符串（onclick="fn('...')"），需同时做 HTML 转义
         function escapeJs(str) {
             if (!str) return '';
-            return str.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r');
+            return String(str)
+                .replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')
+                .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         }
 
         // ==================== 工具函数 ====================
 
         // HTML 转义
+        // 同时用于文本与属性值，引号也需转义
         function escapeHtml(text) {
-            if (!text) return '';
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
+            if (text == null) return '';
+            return String(text)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
         }
 
         // 格式化日期
@@ -3272,7 +3296,7 @@ ${details}
                             document.getElementById('successRefreshCount').textContent = successCount;
                             document.getElementById('failedRefreshCount').textContent = failedCount;
                             progressText.innerHTML = `
-                                ${translateAppTextLocal('正在处理')}: <strong>${data.email}</strong><br>
+                                ${translateAppTextLocal('正在处理')}: <strong>${escapeHtml(data.email)}</strong><br>
                                 ${translateAppTextLocal('进度')}: <strong>${data.current}/${data.total}</strong> |
                                 ${translateAppTextLocal('成功')}: <strong style="color: #28a745;">${successCount}</strong> |
                                 ${translateAppTextLocal('失败')}: <strong style="color: #dc3545;">${failedCount}</strong>
@@ -3527,7 +3551,7 @@ ${details}
                             <div style="font-weight: 600; margin-bottom: 4px;">${escapeHtml(item.email)}</div>
                             <div style="font-size: 12px; color: #dc3545;">${escapeHtml(item.error || '未知错误')}</div>
                         </div>
-                        <button class="btn btn-sm btn-primary" onclick="retrySingleAccount(${item.id}, '${escapeHtml(item.email)}')">
+                        <button class="btn btn-sm btn-primary" onclick="retrySingleAccount(${item.id}, '${escapeJs(item.email)}')">
                             重试
                         </button>
                     </div>
@@ -3784,12 +3808,6 @@ ${details}
         }
 
         // HTML 转义
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-
         // 键盘快捷键
         document.addEventListener('keydown', function (e) {
             if (e.key === 'Escape') {

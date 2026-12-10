@@ -1148,7 +1148,8 @@ textarea.form-input {
 }
 .toast.success { border-left-color: var(--clr-success); }
 .toast.error   { border-left-color: var(--clr-danger); }
-.toast.warn    { border-left-color: var(--clr-warn); }
+.toast.warn,
+.toast.warning { border-left-color: var(--clr-warn); }
 @keyframes slideIn {
   from { transform: translateX(30px); opacity: 0; }
   to   { transform: translateX(0);    opacity: 1; }
@@ -1167,7 +1168,7 @@ textarea.form-input {
   display: none; align-items: center; justify-content: center;
   z-index: 1000; padding: 1rem; backdrop-filter: blur(2px);
 }
-.modal.show { display: flex; }
+.modal.show { display: flex !important; } /* 需压过下方 .show 工具类的 block !important，保持居中布局 */
 .modal-content, .modal > .modal-box {
   background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 1.8rem; max-width: 560px; width: 100%; margin: 0 auto;
@@ -1846,7 +1847,8 @@ tr:hover td { background: rgba(184,92,56,0.04); }
   display: flex;
   align-items: center;
   font-size: 14px;
-  z-index: 9999;
+  /* 低于全屏邮件弹层（2000），避免遮住其关闭按钮 */
+  z-index: 1500;
 }
 .version-update-banner.d-none {
   display: none;
