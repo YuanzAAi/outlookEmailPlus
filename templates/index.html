@@ -376,6 +376,10 @@
                             <select class="form-input" id="tempEmailProviderSelect" onchange="onTempEmailProviderChange(this.value)" title="选择创建邮箱的 Provider">
                                 <option value="cloudflare_temp_mail">☁ Cloudflare Temp Mail</option>
                                 <option value="edumail">🎓 Edu Mail</option>
+                                <option value="__starred__">⭐ 收藏</option>
+                            </select>
+                            <select class="form-input" id="tempEmailDomainFilterSelect" onchange="filterTempEmailsByDomain(this.value)" title="按域名筛选" aria-label="按域名筛选">
+                                <option value="">全部域名</option>
                             </select>
                             <input type="text" class="form-input" id="tempEmailPrefixInput" placeholder="前缀（可选）" maxlength="64">
                             <select class="form-input" id="tempEmailDomainSelect" disabled>

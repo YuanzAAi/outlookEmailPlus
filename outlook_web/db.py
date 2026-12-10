@@ -220,6 +220,7 @@ def init_db(database_path: Optional[str] = None):
                 finished_at TIMESTAMP,
                 meta_json TEXT,
                 group_id INTEGER,
+                starred INTEGER NOT NULL DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
@@ -474,6 +475,7 @@ def init_db(database_path: Optional[str] = None):
             ("finished_at", "TIMESTAMP"),
             ("meta_json", "TEXT"),
             ("group_id", "INTEGER"),
+            ("starred", "INTEGER NOT NULL DEFAULT 0"),
         ]:
             if col_def[0] not in temp_email_columns:
                 cursor.execute(f"ALTER TABLE temp_emails ADD COLUMN {col_def[0]} {col_def[1]}")

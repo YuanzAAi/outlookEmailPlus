@@ -117,9 +117,14 @@ def api_update_temp_email_organization(email_addr: str) -> Any:
     if any(tag_id not in valid_tag_ids for tag_id in tag_ids):
         return build_error_response("TAG_NOT_FOUND", "标签不存在", status=404)
 
-    if not temp_emails_repo.update_temp_email_organization(email_addr, group_id=group_id, tag_ids=tag_ids):
+    starred = data.get("starred")
+    if starred is not None and not isinstance(starred, bool):
+        return build_error_response("INVALID_STARRED", "收藏参数无效", status=400)
+
+    if not temp_emails_repo.update_temp_email_organization(email_addr, group_id=group_id, tag_ids=tag_ids, starred=starred):
         return build_error_response("TEMP_EMAIL_NOT_FOUND", "临时邮箱不存在", status=404)
-    log_audit("update", "temp_email", email_addr, f"更新分组和标签: group_id={group_id}, tags={tag_ids}")
+    starred_note = f", starred={starred}" if starred is not None else ""
+    log_audit("update", "temp_email", email_addr, f"更新分组和标签: group_id={group_id}, tags={tag_ids}{starred_note}")
     mailbox = temp_emails_repo.get_temp_email_by_address(email_addr, view="public")
     return jsonify({"success": True, "mailbox": mailbox})
 

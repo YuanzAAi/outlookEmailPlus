@@ -1249,6 +1249,7 @@ class TempMailService:
                     "edu_mail": True,
                     "group_id": None,
                     "tags": [],
+                    "starred": False,
                     "latest_message_at": int(matching_rows[0].get("timestamp") or 0) if matching_rows else 0,
                 }
             )

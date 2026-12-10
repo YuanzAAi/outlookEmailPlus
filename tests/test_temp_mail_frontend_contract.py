@@ -766,6 +766,148 @@ function createHarness(options = {}) {
             msg=f"node stdout:\n{result.stdout}\nnode stderr:\n{result.stderr}",
         )
 
+    def test_temp_email_list_domain_filter_starred_view_and_fullscreen_scroll(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        index_html = (repo_root / "templates" / "index.html").read_text(encoding="utf-8")
+        main_css = (repo_root / "static" / "css" / "main.css").read_text(encoding="utf-8")
+        self.assertIn('<option value="__starred__">⭐ 收藏</option>', index_html)
+        self.assertIn('id="tempEmailDomainFilterSelect"', index_html)
+        # 通用 .show { display:block !important } 会覆盖全屏模态框的 flex 布局，必须以 !important 覆盖回 flex
+        self.assertIn(".fullscreen-email-modal.show { display: flex !important; }", main_css)
+
+        if shutil.which("node") is None:
+            self.skipTest("node is not installed")
+
+        temp_js_path = repo_root / "static" / "js" / "features" / "temp_emails.js"
+        node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const filePath = process.argv[2] || process.argv[1];
+const code = fs.readFileSync(filePath, 'utf8');
+
+const style = () => ({ display: '' });
+const elements = {
+  accountList: { innerHTML: '' },
+  tempEmailContainer: { innerHTML: '' },
+  tempEmailProviderSelect: { value: 'cloudflare_temp_mail', options: [] },
+  tempEmailDomainFilterSelect: { innerHTML: '', value: '', dataset: {} },
+  tempEmailPrefixInput: { disabled: false, style: style() },
+  tempEmailDomainSelect: { disabled: false, innerHTML: '', value: '', style: style() },
+  tempEmailOptionsHint: { textContent: '', style: style() },
+  tempEmailOptionsStatus: { textContent: '', style: { display: 'none' } },
+};
+const fetchCalls = [];
+const toasts = [];
+const context = {
+  console, encodeURIComponent, Map, Set, Array, Object, String, Number, Boolean, Error, Promise, JSON,
+  currentAccount: null,
+  isTempEmailGroup: true,
+  accountsCache: {
+    temp: [
+      { email: 'alpha@yuangod.cc.cd', domain: 'yuangod.cc.cd', starred: true, tags: [{ id: 7, name: 'old' }] },
+      { email: 'beta@arthur6.com', starred: false, tags: [] },
+      { email: 'gamma@yuangod.cc.cd', domain: 'yuangod.cc.cd', tags: [] },
+      { email: 'stu@edu.example', edu_mail: true, backing_email: 'relay@yuangod.cc.cd', starred: true },
+    ],
+  },
+  groups: [],
+  document: {
+    body: { contains: () => true },
+    getElementById: (id) => elements[id] || null,
+    querySelectorAll: () => [],
+  },
+  window: {},
+  translateAppTextLocal: (text) => text,
+  escapeHtml: (text) => String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+  escapeJs: (text) => String(text || ''),
+  getUiLanguage: () => 'zh',
+  showToast: (msg, type) => toasts.push({ msg, type }),
+  handleApiError: () => {},
+  fetch: async (url, init) => {
+    fetchCalls.push({ url, init });
+    if (String(url).includes('/organization')) {
+      const body = JSON.parse(init.body);
+      return { ok: true, status: 200, json: async () => ({ success: true, mailbox: { starred: body.starred } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ success: true, options: { domains: [] } }) };
+  },
+};
+vm.createContext(context);
+vm.runInContext(code, context, { filename: filePath });
+const run = (expr) => vm.runInContext(expr, context);
+const cards = () => (elements.tempEmailContainer.innerHTML.match(/class="account-card /g) || []).length;
+const assert = (cond, msg) => { if (!cond) throw new Error(`${msg}\n${elements.tempEmailContainer.innerHTML}`); };
+
+(async () => {
+  // 场景 1：CF 视图展示非教育邮箱、域名筛选带计数、卡片带星标且不再出现标签入口
+  run("renderTempEmailList(accountsCache.temp)");
+  assert(cards() === 3, 'cloudflare view should list 3 non-edu mailboxes');
+  const filterHtml = elements.tempEmailDomainFilterSelect.innerHTML;
+  assert(filterHtml.includes('全部域名 (3)') && filterHtml.includes('yuangod.cc.cd (2)') && filterHtml.includes('arthur6.com (1)'),
+    `unexpected domain filter options: ${filterHtml}`);
+  const html = elements.tempEmailContainer.innerHTML;
+  assert(!html.includes('🏷') && !html.includes('TempEmailTag') && !html.includes('tag-badge'), 'tag UI must be removed');
+  assert((html.match(/temp-email-star-btn is-starred/g) || []).length === 1, 'exactly one starred card expected');
+  assert((html.match(/>☆<\/button>/g) || []).length === 2, 'two unstarred cards expected');
+
+  // 场景 2：按域名筛选
+  run("filterTempEmailsByDomain('arthur6.com')");
+  assert(cards() === 1 && elements.tempEmailContainer.innerHTML.includes('beta@arthur6.com'), 'domain filter should keep only arthur6.com');
+  assert(elements.tempEmailDomainFilterSelect.value === 'arthur6.com', 'domain filter select should reflect selection');
+
+  // 场景 3：切到收藏视图：隐藏创建控件，仅显示已收藏的非教育邮箱；失效的域名筛选回落为全部
+  elements.tempEmailProviderSelect.value = '__starred__';
+  run("onTempEmailProviderChange('__starred__')");
+  assert(elements.tempEmailPrefixInput.style.display === 'none' && elements.tempEmailDomainSelect.style.display === 'none'
+    && elements.tempEmailOptionsHint.style.display === 'none', 'creation controls must be hidden in starred view');
+  assert(elements.tempEmailPrefixInput.disabled === true, 'prefix input must be disabled in starred view');
+  assert(cards() === 1 && elements.tempEmailContainer.innerHTML.includes('alpha@yuangod.cc.cd'), 'starred view should list only starred mailbox');
+  assert(!elements.tempEmailContainer.innerHTML.includes('stu@edu.example'), 'edu mailbox must not appear in starred view');
+  assert(elements.tempEmailDomainFilterSelect.value === '', 'stale domain filter should reset in starred view');
+  assert(!fetchCalls.some(call => String(call.url).includes('__starred__')), 'starred view must not request provider options');
+
+  // 场景 4：收藏视图不可创建
+  await run("generateTempEmail()");
+  assert(toasts.some(t => t.type === 'warning'), 'generate should warn in starred view');
+  assert(!fetchCalls.some(call => String(call.url).includes('/generate')), 'generate must not call API in starred view');
+
+  // 场景 5：取消收藏后收藏视图为空并给出引导；请求保留原分组与标签
+  await run("toggleTempEmailStar('alpha@yuangod.cc.cd')");
+  const unstarBody = JSON.parse(fetchCalls.filter(call => String(call.url).includes('/organization')).pop().init.body);
+  assert(unstarBody.starred === false && unstarBody.group_id === null && JSON.stringify(unstarBody.tag_ids) === '[7]',
+    `unexpected unstar payload: ${JSON.stringify(unstarBody)}`);
+  assert(cards() === 0 && elements.tempEmailContainer.innerHTML.includes('暂无收藏的邮箱'), 'starred view should show empty state');
+  assert(!elements.tempEmailContainer.innerHTML.includes('创建第一个临时邮箱'), 'starred empty state must not offer creation');
+
+  // 场景 6：回到 CF 视图收藏后星标填充，创建控件恢复
+  elements.tempEmailProviderSelect.value = 'cloudflare_temp_mail';
+  run("onTempEmailProviderChange('cloudflare_temp_mail')");
+  assert(elements.tempEmailPrefixInput.style.display === '' && elements.tempEmailPrefixInput.disabled === false, 'creation controls must be restored');
+  await run("toggleTempEmailStar('gamma@yuangod.cc.cd')");
+  assert(run("findTempMailbox('gamma@yuangod.cc.cd').starred") === true, 'cache should record starred state');
+  assert(cards() === 3 && (elements.tempEmailContainer.innerHTML.match(/is-starred/g) || []).length === 1, 'cloudflare view keeps all cards with filled star');
+
+  process.stdout.write('OK');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+
+        result = subprocess.run(
+            ["node", "-e", node_script, "--", str(temp_js_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"node stdout:\n{result.stdout}\nnode stderr:\n{result.stderr}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

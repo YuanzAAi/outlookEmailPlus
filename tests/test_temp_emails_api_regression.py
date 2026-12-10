@@ -331,6 +331,54 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self.assertEqual(stored["group_id"], group_id)
         self.assertEqual([tag["id"] for tag in stored["tags"]], [tag_id])
 
+    def test_temp_email_organization_starred_is_optional_and_persisted(self):
+        client = self.app.test_client()
+        self._login(client)
+        email_addr = f"starred_{uuid.uuid4().hex}@temp.example"
+        self._insert_temp_email(email_addr)
+        with self.app.app_context():
+            from outlook_web.repositories import groups as groups_repo
+
+            group_id = groups_repo.add_group(f"star-group-{uuid.uuid4().hex}", "", "#123456", "")
+
+        def listed():
+            listing = client.get("/api/temp-emails").get_json()["emails"]
+            return next(item for item in listing if item["email"] == email_addr)
+
+        self.assertFalse(listed()["starred"])
+
+        resp = client.patch(
+            f"/api/temp-emails/{email_addr}/organization",
+            json={"group_id": None, "tag_ids": [], "starred": True},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.get_json()["mailbox"]["starred"])
+        self.assertTrue(listed()["starred"])
+
+        # 仅更新分组（不带 starred）时保持收藏状态
+        resp = client.patch(
+            f"/api/temp-emails/{email_addr}/organization",
+            json={"group_id": group_id, "tag_ids": []},
+        )
+        self.assertEqual(resp.status_code, 200)
+        stored = listed()
+        self.assertTrue(stored["starred"])
+        self.assertEqual(stored["group_id"], group_id)
+
+        resp = client.patch(
+            f"/api/temp-emails/{email_addr}/organization",
+            json={"group_id": group_id, "tag_ids": [], "starred": "yes"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(listed()["starred"])
+
+        resp = client.patch(
+            f"/api/temp-emails/{email_addr}/organization",
+            json={"group_id": group_id, "tag_ids": [], "starred": False},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(listed()["starred"])
+
     def test_get_temp_email_message_detail_returns_404_when_refresh_if_missing_is_false_and_cache_miss(
         self,
     ):

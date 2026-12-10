@@ -4,6 +4,7 @@
         let tempEmailOptionsState = new Map();
         let tempEmailOptionsRequestSeq = 0;
         let tempEmailSearchQuery = '';
+        let tempEmailDomainFilter = '';
 
         // BUG-05: 快速切换临时邮箱/从普通邮箱切换到临时邮箱时，旧请求与轮询可能污染当前 UI。
         // - tempEmailMessagesRequestSeq / tempEmailDetailRequestSeq 用于丢弃过期请求的响应（stale guard）。
@@ -19,6 +20,8 @@
         let tempComposeReplyHeaders = null;
         let tempComposeIsReplyDraft = false;
         const EDU_MAIL_PROVIDER_NAME = 'edumail';
+        // 收藏视图是 Provider 下拉中的筛选项，不对应真实 Provider
+        const TEMP_EMAIL_STARRED_VIEW = '__starred__';
         const TEMP_COMPOSE_MAX_ATTACHMENTS = 5;
         const TEMP_COMPOSE_MAX_SINGLE_BYTES = 10 * 1024 * 1024;
         const TEMP_COMPOSE_MAX_TOTAL_BYTES = 15 * 1024 * 1024;
@@ -414,16 +417,31 @@
             return getTempEmailOptionsProviderName(providerName) === EDU_MAIL_PROVIDER_NAME;
         }
 
+        function isStarredTempEmailView(providerName = null) {
+            return getTempEmailOptionsProviderName(providerName) === TEMP_EMAIL_STARRED_VIEW;
+        }
+
+        // 教育邮箱与收藏视图均不可创建邮箱，返回 true 表示当前为只读视图
         function configureTempEmailProviderControls(providerName = null) {
             const eduMode = isEduMailProvider(providerName);
+            const starredView = isStarredTempEmailView(providerName);
+            const readOnlyView = eduMode || starredView;
             const prefixInput = document.getElementById('tempEmailPrefixInput');
             const domainSelect = document.getElementById('tempEmailDomainSelect');
             const hint = document.getElementById('tempEmailOptionsHint');
             const status = document.getElementById('tempEmailOptionsStatus');
-            if (prefixInput) prefixInput.disabled = eduMode;
+            if (prefixInput) prefixInput.disabled = readOnlyView;
             document.querySelectorAll('.temp-email-create-action').forEach(button => {
-                button.disabled = eduMode;
+                button.disabled = readOnlyView;
             });
+            // 收藏视图只做筛选，隐藏仅用于创建的前缀/域名/提示行
+            [prefixInput, domainSelect, hint].forEach(element => {
+                if (element) element.style.display = starredView ? 'none' : '';
+            });
+            if (starredView && status) {
+                status.textContent = '';
+                status.style.display = 'none';
+            }
             if (eduMode) {
                 if (domainSelect) {
                     domainSelect.disabled = true;
@@ -435,7 +453,7 @@
                     status.style.display = 'none';
                 }
             }
-            return eduMode;
+            return readOnlyView;
         }
 
         function getTempEmailProviderDisplayLabel(providerName, options) {
@@ -689,9 +707,12 @@
                 : '';
             const selectedProvider = String(providerSelect?.value || '').trim();
             const hasEduMail = Array.isArray(mailboxes) && mailboxes.some(mailbox => mailbox?.edu_mail === true);
-            const targetProvider = selectedProvider === EDU_MAIL_PROVIDER_NAME && hasEduMail
-                ? EDU_MAIL_PROVIDER_NAME
-                : String(runtimeProvider || firstProvider || '').trim();
+            let targetProvider = String(runtimeProvider || firstProvider || '').trim();
+            if (selectedProvider === EDU_MAIL_PROVIDER_NAME && hasEduMail) {
+                targetProvider = EDU_MAIL_PROVIDER_NAME;
+            } else if (selectedProvider === TEMP_EMAIL_STARRED_VIEW) {
+                targetProvider = TEMP_EMAIL_STARRED_VIEW;
+            }
             if (providerSelect && targetProvider && Array.from(providerSelect.options).some(option => option.value === targetProvider)) {
                 providerSelect.value = targetProvider;
             }
@@ -765,34 +786,95 @@
             renderTempEmailList(accountsCache['temp'] || []);
         }
 
+        function filterTempEmailsByDomain(domain) {
+            tempEmailDomainFilter = String(domain || '').trim().toLowerCase();
+            renderTempEmailList(accountsCache['temp'] || []);
+        }
+
+        function getTempMailboxDomain(mailbox) {
+            const explicitDomain = String(mailbox?.domain || '').trim().toLowerCase();
+            if (explicitDomain) return explicitDomain;
+            const address = String(mailbox?.email || '');
+            const atIndex = address.lastIndexOf('@');
+            return atIndex >= 0 ? address.slice(atIndex + 1).trim().toLowerCase() : '';
+        }
+
+        // 按当前视图内邮箱的实际域名重建筛选下拉；已选域名不再存在时回落为全部
+        function syncTempEmailDomainFilterOptions(mailboxes) {
+            const domainCounts = new Map();
+            mailboxes.forEach(mailbox => {
+                const domain = getTempMailboxDomain(mailbox);
+                if (domain) domainCounts.set(domain, (domainCounts.get(domain) || 0) + 1);
+            });
+            if (tempEmailDomainFilter && !domainCounts.has(tempEmailDomainFilter)) {
+                tempEmailDomainFilter = '';
+            }
+            const select = document.getElementById('tempEmailDomainFilterSelect');
+            if (select) {
+                const domains = Array.from(domainCounts.keys()).sort();
+                const language = typeof getUiLanguage === 'function' ? getUiLanguage() : '';
+                const signature = `${language}#${mailboxes.length}#${domains.map(domain => `${domain}:${domainCounts.get(domain)}`).join('|')}`;
+                // 签名未变时不重建，避免搜索输入时反复重置下拉
+                if (select.dataset.signature !== signature) {
+                    select.innerHTML = [
+                        `<option value="">${escapeHtml(translateAppTextLocal('全部域名'))} (${mailboxes.length})</option>`,
+                        ...domains.map(domain => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)} (${domainCounts.get(domain)})</option>`)
+                    ].join('');
+                    select.dataset.signature = signature;
+                }
+                select.value = tempEmailDomainFilter;
+            }
+            return tempEmailDomainFilter;
+        }
+
         // 渲染临时邮箱列表
         function renderTempEmailList(emails) {
             const container = document.getElementById('accountList');
             const pageContainer = document.getElementById('tempEmailContainer');
             const eduMode = isEduMailProvider();
-            const providerEmails = (Array.isArray(emails) ? emails : []).filter(email => (
-                eduMode ? email?.edu_mail === true : email?.edu_mail !== true
-            ));
+            const starredView = !eduMode && isStarredTempEmailView();
+            const providerEmails = (Array.isArray(emails) ? emails : []).filter(email => {
+                if (eduMode) return email?.edu_mail === true;
+                if (email?.edu_mail === true) return false;
+                return !starredView || email?.starred === true;
+            });
+            const activeDomain = syncTempEmailDomainFilterOptions(providerEmails);
             const visibleEmails = providerEmails.filter(email => (
-                !tempEmailSearchQuery || [email.email, email.backing_email].some(address => (
+                (!activeDomain || getTempMailboxDomain(email) === activeDomain)
+                && (!tempEmailSearchQuery || [email.email, email.backing_email].some(address => (
                     String(address || '').toLowerCase().includes(tempEmailSearchQuery)
-                ))
+                )))
             ));
 
             if (visibleEmails.length === 0) {
-                const noSearchResults = Boolean(tempEmailSearchQuery && providerEmails.length);
-                const canCreate = !eduMode && !noSearchResults;
-                const emptyText = noSearchResults ? '未找到匹配的邮箱' : eduMode ? '暂无教育邮箱' : '暂无临时邮箱';
+                const noSearchResults = Boolean((tempEmailSearchQuery || activeDomain) && providerEmails.length);
+                const canCreate = !eduMode && !starredView && !noSearchResults;
+                let emptyText = '暂无临时邮箱';
+                let emptyIcon = '⚡';
+                if (noSearchResults) {
+                    emptyText = '未找到匹配的邮箱';
+                } else if (eduMode) {
+                    emptyText = '暂无教育邮箱';
+                } else if (starredView) {
+                    emptyText = '暂无收藏的邮箱';
+                }
+                if (eduMode) {
+                    emptyIcon = '🎓';
+                } else if (starredView) {
+                    emptyIcon = '⭐';
+                }
+                const starredHint = starredView && !noSearchResults ? translateAppTextLocal('点击邮箱卡片右侧的 ☆ 即可收藏') : '';
+                const emptyHint = canCreate ? translateAppTextLocal('点击按钮生成') : starredHint;
                 const emptyAccountHTML = `
                     <div class="empty-state">
-                        <span class="empty-icon">${eduMode ? '🎓' : '⚡'}</span>
-                        <p>${translateAppTextLocal(emptyText)}${canCreate ? `<br>${translateAppTextLocal('点击按钮生成')}` : ''}</p>
+                        <span class="empty-icon">${emptyIcon}</span>
+                        <p>${translateAppTextLocal(emptyText)}${emptyHint ? `<br>${emptyHint}` : ''}</p>
                     </div>
                 `;
                 const emptyPageHTML = `
                     <div class="empty-state">
                         <span class="empty-icon">📭</span>
-                        <p>${translateAppTextLocal(emptyText)}</p>
+                        <p>${translateAppTextLocal(emptyText)}${starredHint ? `<br>${starredHint}` : ''}</p>
                         ${canCreate ? `<button class="btn btn-primary temp-email-create-action" onclick="generateTempEmail()">${translateAppTextLocal('创建第一个临时邮箱')}</button>` : ''}
                     </div>
                 `;
@@ -811,6 +893,7 @@
                 const initial = (email.email || '?')[0].toUpperCase();
                 const color = colors[idx % colors.length];
                 const eduMail = email.edu_mail === true;
+                const starred = !eduMail && email.starred === true;
                 const backingEmail = String(email.backing_email || '').trim();
                 const identityDetails = eduMail
                     ? `
@@ -821,11 +904,13 @@
                     `
                     : `
                         <div style="font-size:0.72rem;color:var(--text-muted);">${translateAppTextLocal('⚡ 临时邮箱')}</div>
-                        <div class="temp-email-tag-list">${(email.tags || []).map(tag => `
-                            <button type="button" class="tag-badge" style="border-color:${escapeHtml(tag.color || '#888')}"
-                                onclick="event.stopPropagation(); removeTempEmailTag('${escapeJs(email.email)}', ${Number(tag.id)})"
-                                title="移除标签">${escapeHtml(tag.name || '')} ×</button>`).join('')}</div>
                     `;
+                const starLabel = translateAppTextLocal(starred ? '取消收藏' : '收藏');
+                const starButton = eduMail
+                    ? ''
+                    : `<button type="button" class="temp-email-star-btn${starred ? ' is-starred' : ''}" aria-pressed="${starred}"
+                            onclick="event.stopPropagation(); toggleTempEmailStar('${escapeJs(email.email)}', this)"
+                            title="${starLabel}" aria-label="${starLabel}">${starred ? '★' : '☆'}</button>`;
                 const actions = eduMail
                     ? `
                         <button class="btn btn-sm btn-accent" onclick="event.stopPropagation(); copyVerificationInfo('${escapeJs(email.email)}', this, { source: 'temp' })" title="提取验证码" style="font-size:0.72rem;padding:2px 8px;">🔑 验证码</button>
@@ -838,7 +923,6 @@
                             <option value="">临时邮箱</option>
                             ${groupOptions.replace(`value="${Number(email.group_id)}"`, `value="${Number(email.group_id)}" selected`)}
                         </select>
-                        <button class="btn-icon" onclick="event.stopPropagation(); addTempEmailTag('${escapeJs(email.email)}')" title="添加标签">🏷</button>
                         <button class="btn btn-sm btn-accent" onclick="event.stopPropagation(); copyVerificationInfo('${escapeJs(email.email)}', this, { source: 'temp' })" title="提取验证码" style="font-size:0.72rem;padding:2px 8px;">🔑 验证码</button>
                         <button class="btn-icon" onclick="event.stopPropagation(); copyEmail('${escapeJs(email.email)}')" title="复制">📋</button>
                         <button class="btn-icon" onclick="event.stopPropagation(); clearTempEmailMessages('${escapeJs(email.email)}')" title="清空">🧹</button>
@@ -853,6 +937,7 @@
                             <div class="account-email" onclick="event.stopPropagation(); copyEmail('${escapeJs(email.email)}')" style="cursor:pointer;" title="点击复制">${escapeHtml(email.email)}</div>
                             ${identityDetails}
                          </div>
+                        ${starButton}
                     </div>
                     <div class="account-card-bottom">
                         <div class="account-actions">
@@ -866,14 +951,19 @@
             if (pageContainer) pageContainer.innerHTML = cardHTML;
         }
 
-        async function saveTempEmailOrganization(email, groupId, tagIds) {
+        async function requestTempEmailOrganization(email, payload) {
             const response = await fetch(`/api/temp-emails/${encodeURIComponent(email)}/organization`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ group_id: groupId || null, tag_ids: tagIds || [] })
+                body: JSON.stringify(payload)
             });
             const data = await response.json();
             if (!response.ok || !data.success) throw new Error(data.message || '更新临时邮箱失败');
+            return data;
+        }
+
+        async function saveTempEmailOrganization(email, groupId, tagIds) {
+            await requestTempEmailOrganization(email, { group_id: groupId || null, tag_ids: tagIds || [] });
             delete accountsCache['temp'];
             await loadTempEmails(true);
             if (typeof loadGroups === 'function') await loadGroups();
@@ -893,36 +983,35 @@
             }
         }
 
-        async function addTempEmailTag(email) {
-            const response = await fetch('/api/tags');
-            const data = await response.json();
-            const mailbox = findTempMailbox(email) || {};
-            const existing = new Set((mailbox.tags || []).map(tag => Number(tag.id)));
-            const available = (data.tags || []).filter(tag => !existing.has(Number(tag.id)));
-            if (!available.length) {
-                showToast('没有可添加的标签', 'warning');
-                return;
+        // 收藏仅更新本地缓存并重绘列表，不整表重载，避免列表闪烁
+        async function toggleTempEmailStar(email, buttonElement = null) {
+            const mailbox = findTempMailbox(email);
+            if (!mailbox || mailbox.edu_mail === true) return;
+            const nextStarred = mailbox.starred !== true;
+            if (buttonElement) buttonElement.disabled = true;
+            try {
+                const data = await requestTempEmailOrganization(email, {
+                    group_id: mailbox.group_id || null,
+                    tag_ids: (mailbox.tags || []).map(tag => Number(tag.id)),
+                    starred: nextStarred
+                });
+                const savedStarred = data.mailbox && typeof data.mailbox.starred === 'boolean'
+                    ? data.mailbox.starred
+                    : nextStarred;
+                // 请求期间缓存可能已被整表刷新替换，按地址重新定位后再写回
+                const latestMailbox = findTempMailbox(email);
+                if (latestMailbox) latestMailbox.starred = savedStarred;
+                renderTempEmailList(accountsCache['temp'] || []);
+            } catch (error) {
+                if (buttonElement && document.body.contains(buttonElement)) buttonElement.disabled = false;
+                showToast(error.message || translateAppTextLocal('更新收藏失败'), 'error');
             }
-            const chosen = window.prompt(`输入标签编号：\n${available.map(tag => `${tag.id}: ${tag.name}`).join('\n')}`);
-            if (!chosen) return;
-            const tagId = Number(chosen);
-            if (!available.some(tag => Number(tag.id) === tagId)) {
-                showToast('标签编号无效', 'error');
-                return;
-            }
-            await saveTempEmailOrganization(email, mailbox.group_id, [...existing, tagId]);
-        }
-
-        async function removeTempEmailTag(email, tagId) {
-            const mailbox = findTempMailbox(email) || {};
-            const tagIds = (mailbox.tags || []).map(tag => Number(tag.id)).filter(id => id !== Number(tagId));
-            await saveTempEmailOrganization(email, mailbox.group_id, tagIds);
         }
 
         // 生成临时邮箱
         function onTempEmailProviderChange(selectedProvider) {
-            const eduMode = configureTempEmailProviderControls(selectedProvider);
-            if (!eduMode) {
+            const readOnlyView = configureTempEmailProviderControls(selectedProvider);
+            if (!readOnlyView) {
                 loadTempEmailOptions(false, selectedProvider);
             }
             renderTempEmailList(accountsCache['temp'] || []);
@@ -931,6 +1020,10 @@
         async function generateTempEmail() {
             if (isEduMailProvider()) {
                 showToast(translateAppTextLocal('教育邮箱由转发配置管理，不能在此创建'), 'warning');
+                return;
+            }
+            if (isStarredTempEmailView()) {
+                showToast(translateAppTextLocal('收藏视图仅用于筛选，请切换到具体 Provider 后创建'), 'warning');
                 return;
             }
             try {

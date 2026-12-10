@@ -175,6 +175,7 @@ def _serialize_temp_email_row(row: Any) -> Dict[str, Any]:
         return {}
     item = dict(row)
     item["visible_in_ui"] = bool(item.get("visible_in_ui", 0))
+    item["starred"] = bool(item.get("starred", 0))
     item["created_by"] = "task" if str(item.get("mailbox_type") or "").strip().lower() == "task" else "user"
     item["meta_json"] = deserialize_temp_email_meta(item.get("meta_json"), source=item.get("source"))
     item["provider_name"] = str(
@@ -236,6 +237,7 @@ def build_temp_mailbox_public_dto(record: Dict[str, Any]) -> Dict[str, Any]:
         "capabilities": provider_capabilities,
         "group_id": stored_record.get("group_id"),
         "tags": list(stored_record.get("tags") or []),
+        "starred": bool(stored_record.get("starred")),
         "latest_message_at": int(stored_record.get("latest_message_at") or 0),
         "message_count": int(stored_record.get("message_count") or 0),
     }
@@ -257,13 +259,22 @@ def get_temp_email_tags(temp_email_id: int) -> List[Dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def update_temp_email_organization(email_addr: str, *, group_id: Optional[int], tag_ids: List[int]) -> bool:
+def update_temp_email_organization(
+    email_addr: str,
+    *,
+    group_id: Optional[int],
+    tag_ids: List[int],
+    starred: Optional[bool] = None,
+) -> bool:
     db = get_db()
     row = db.execute("SELECT id FROM temp_emails WHERE email = ? COLLATE NOCASE", (email_addr,)).fetchone()
     if not row:
         return False
     temp_email_id = int(row["id"])
     db.execute("UPDATE temp_emails SET group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (group_id, temp_email_id))
+    # starred 为 None 时保持原收藏状态，兼容只更新分组/标签的调用方
+    if starred is not None:
+        db.execute("UPDATE temp_emails SET starred = ? WHERE id = ?", (1 if starred else 0, temp_email_id))
     db.execute("DELETE FROM temp_email_tags WHERE temp_email_id = ?", (temp_email_id,))
     for tag_id in sorted(set(int(value) for value in tag_ids if int(value) > 0)):
         db.execute("INSERT OR IGNORE INTO temp_email_tags (temp_email_id, tag_id) VALUES (?, ?)", (temp_email_id, tag_id))

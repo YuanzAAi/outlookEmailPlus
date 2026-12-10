@@ -553,6 +553,15 @@ textarea.form-input {
 .account-card:hover .account-actions { opacity: 1; }
 .account-select-checkbox { margin-right: 0.3rem; }
 
+.temp-email-star-btn {
+  align-self: center; flex-shrink: 0; background: none; border: none; padding: 2px 4px;
+  font-size: 1.05rem; line-height: 1; color: var(--text-muted); opacity: 0.5; cursor: pointer;
+  border-radius: var(--radius-sm); transition: color var(--transition), opacity var(--transition), transform var(--transition);
+}
+.temp-email-star-btn:hover:not(:disabled) { opacity: 1; color: var(--clr-accent); transform: scale(1.12); }
+.temp-email-star-btn.is-starred { color: #F5B301; opacity: 1; }
+.temp-email-star-btn:disabled { cursor: progress; }
+
 .accounts-column.is-narrow .account-card { padding: 0.7rem 0.8rem; }
 .accounts-column.is-narrow .account-card-bottom { font-size: 0.7rem; }
 
@@ -565,6 +574,7 @@ textarea.form-input {
 .accounts-column.is-compact .account-token-badge { display: none; }
 .accounts-column.is-compact .account-info { display: none; }
 .accounts-column.is-compact .account-card-bottom { display: none; }
+.accounts-column.is-compact .temp-email-star-btn { display: none; }
 .accounts-column.is-compact .account-card-top { justify-content: center; gap: 0; }
 .accounts-column.is-compact .account-avatar { width: 40px; height: 40px; font-size: 0.95rem; }
 .accounts-column.is-compact .account-select-checkbox {
@@ -1171,7 +1181,8 @@ textarea.form-input {
   position: fixed; inset: 0; background: var(--bg-card); z-index: 2000;
   display: none; flex-direction: column;
 }
-.fullscreen-email-modal.show { display: flex; }
+/* 通用 .show 工具类带 !important 且为 block，需覆盖为 flex，否则内容区 flex:1 + overflow 失效导致长邮件被裁切无法滚动 */
+.fullscreen-email-modal.show { display: flex !important; }
 .fullscreen-email-header {
   display: flex; align-items: center; justify-content: space-between;
   padding: 1rem 1.5rem; border-bottom: 1px solid var(--border);
