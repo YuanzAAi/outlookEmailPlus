@@ -32,7 +32,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import getaddresses, parseaddr
-from typing import Any, Iterator
+from typing import Any, Collection, Iterator
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -45,6 +45,9 @@ logger = logging.getLogger(__name__)
 _CF_REQUEST_TIMEOUT = (7, 12)
 _CF_SEND_WITH_ATTACHMENTS_TIMEOUT = (10, 45)
 _CF_SETTINGS_REFRESH_TIMEOUT = (3, 5)
+# 增量刷新：Worker 端逐封解析 MIME，单次取 100 封易触发 CPU 超限（503），改为小页逐页拉取
+_CF_LIST_PAGE_SIZE = 20
+_CF_LIST_MAX_MESSAGES = 100
 _SEND_MAIL_DOMAINS_CACHE_TTL_SECONDS = 240.0
 _SEND_MAIL_DOMAINS_ERROR_BACKOFF_SECONDS = 60.0
 _SEND_MAIL_DOMAINS_WRITE_LOCK = threading.Lock()
@@ -1015,11 +1018,20 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             logger.warning("[cf_provider] delete_mailbox failed id=%s err=%s", address_id, exc)
             return False
 
-    def list_messages(self, mailbox: dict[str, Any] | str) -> list[dict[str, Any]]:
+    def list_messages(
+        self,
+        mailbox: dict[str, Any] | str,
+        *,
+        known_message_ids: Collection[str] | None = None,
+    ) -> list[dict[str, Any]]:
         """
-        调用 GET /api/mails?limit=100&offset=0 获取邮件列表，解析每封邮件的 raw MIME。
+        调用 GET /api/parsed_mails（旧 Worker 回退 /api/mails）获取邮件列表。
 
         注意：正确路由为 /api/mails（不是 /mails，后者返回 HTML 前端页面）。
+
+        known_message_ids 为本地已保存的邮件 ID（cf_ 前缀）。传入时按小页增量拉取：
+        Worker 按 id 倒序返回，某页最旧一封已在本地即说明更新的邮件均已取到，停止翻页。
+        未传入时保持单次取 100 封。
 
         返回列表中每项的字段符合平台标准（供 save_temp_email_messages 使用）：
         - id, message_id, from_address, subject, content, html_content, has_html, timestamp
@@ -1034,11 +1046,38 @@ class CloudflareTempMailProvider(TempMailProviderBase):
                 data={"email": email_addr},
             )
 
+        if known_message_ids is None:
+            cf_mails, _ = self._fetch_message_page(email_addr, jwt, limit=_CF_LIST_MAX_MESSAGES, offset=0)
+            return self._normalize_cf_messages(cf_mails)
+
+        known = set(known_message_ids)
+        fetched_ids: set[str] = set()
+        collected: list[dict[str, Any]] = []
+        offset = 0
+        total = 0
+        while offset < _CF_LIST_MAX_MESSAGES:
+            cf_mails, count = self._fetch_message_page(email_addr, jwt, limit=_CF_LIST_PAGE_SIZE, offset=offset)
+            if offset == 0:
+                total = count
+            collected.extend(cf_mails)
+            fetched_ids.update(f"cf_{cf_msg.get('id')}" for cf_msg in cf_mails)
+            offset += len(cf_mails)
+            if len(cf_mails) < _CF_LIST_PAGE_SIZE or (total and offset >= total):
+                break
+            # 本地 ID 可能不连续（推送/详情单独入库、个别保存失败），总数在拉取范围内时
+            # 需本地与已取邮件覆盖全部上游邮件才提前停止，否则继续翻页补齐缺口
+            if f"cf_{cf_mails[-1].get('id')}" in known and (
+                total > _CF_LIST_MAX_MESSAGES or len(known | fetched_ids) >= total
+            ):
+                break
+        return self._normalize_cf_messages(collected)
+
+    def _fetch_message_page(self, email_addr: str, jwt: str, *, limit: int, offset: int) -> tuple[list, int]:
         try:
             resp = self._request(
                 "GET",
                 "/api/parsed_mails",
-                params={"limit": 100, "offset": 0},
+                params={"limit": limit, "offset": offset},
                 headers=self._user_headers(jwt),
             )
         except requests.Timeout:
@@ -1059,7 +1098,7 @@ class CloudflareTempMailProvider(TempMailProviderBase):
                 resp = self._request(
                     "GET",
                     "/api/mails",
-                    params={"limit": 100, "offset": 0},
+                    params={"limit": limit, "offset": offset},
                     headers=self._user_headers(jwt),
                 )
             except requests.Timeout as exc:
@@ -1099,11 +1138,19 @@ class CloudflareTempMailProvider(TempMailProviderBase):
                 "CF Worker 邮件列表字段格式错误",
                 data={"email": email_addr},
             )
+        return cf_mails, _safe_int(data.get("count"))
 
+    def _normalize_cf_messages(self, cf_mails: list) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
         for cf_msg in cf_mails:
             try:
-                results.append(self._normalize_cf_message(cf_msg))
+                normalized = self._normalize_cf_message(cf_msg)
+                # 翻页期间有新邮件到达会使偏移后移，按 ID 去重
+                if normalized["id"] in seen_ids:
+                    continue
+                seen_ids.add(normalized["id"])
+                results.append(normalized)
             except Exception as exc:
                 logger.warning(
                     "[cf_provider] failed to parse cf_msg id=%s err=%s",

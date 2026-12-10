@@ -30,6 +30,7 @@ from outlook_web.services.edu_mail import (
     message_matches_edu_mail,
 )
 from outlook_web.services.temp_mail_provider_base import TempMailProviderReadError
+from outlook_web.services.temp_mail_provider_cf import CloudflareTempMailProvider
 from outlook_web.services.temp_mail_provider_factory import (
     TempMailProviderFactoryError,
     get_available_providers,
@@ -1574,7 +1575,13 @@ class TempMailService:
                 for stale_key in oldest:
                     self._message_sync_at.pop(stale_key, None)
 
-    def _sync_provider_messages(self, provider: Any, mailbox: dict[str, Any]) -> None:
+    def _sync_provider_messages(
+        self,
+        provider: Any,
+        mailbox: dict[str, Any],
+        *,
+        known_message_ids: set[str] | None = None,
+    ) -> None:
         email_addr = str(mailbox.get("email") or "")
         is_cloudflare = self._provider_name(provider) == settings_repo.CLOUDFLARE_TEMP_MAIL_PROVIDER
         lock = self._message_sync_lock_for(email_addr) if is_cloudflare else threading.Lock()
@@ -1583,7 +1590,11 @@ class TempMailService:
             if is_cloudflare and self._message_sync_was_recent(sync_key, time.monotonic()):
                 return
             try:
-                api_messages = provider.list_messages(mailbox)
+                if known_message_ids is not None and isinstance(provider, CloudflareTempMailProvider):
+                    # 已有本地邮件时增量拉取，减轻 Worker 解析负载
+                    api_messages = provider.list_messages(mailbox, known_message_ids=known_message_ids)
+                else:
+                    api_messages = provider.list_messages(mailbox)
             except TempMailProviderReadError as exc:
                 raise self._provider_read_failed(exc, mailbox=mailbox, operation="list_messages") from exc
             if api_messages is None:
@@ -1600,7 +1611,8 @@ class TempMailService:
             mailbox = self._ensure_provider_credentials(mailbox)
             email_addr = str(mailbox.get("email") or email_addr)
             provider = self._get_provider(mailbox=mailbox)
-            self._sync_provider_messages(provider, mailbox)
+            known_ids = {str(row.get("message_id") or "") for row in rows}
+            self._sync_provider_messages(provider, mailbox, known_message_ids=known_ids)
             rows = temp_emails_repo.get_temp_email_messages(email_addr)
         rows = filter_edu_mail_messages(rows, mailbox)
         display_email = str(mailbox.get("display_email") or email_addr)
