@@ -350,6 +350,9 @@ input, textarea, select { font-family: inherit; }
   border-color: var(--clr-primary); box-shadow: 0 0 0 3px rgba(184,92,56,0.15);
 }
 .column-body { flex: 1; overflow-y: auto; }
+/* 临时邮箱左栏：搜索/筛选/创建区与邮箱列表同一滚动容器，下滑时筛选区随之上移，给列表腾出空间 */
+.temp-email-panel-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.temp-email-panel-scroll > .column-body { flex: none; overflow: visible; }
 
 /* ===== 通用组件 ===== */
 .card {
