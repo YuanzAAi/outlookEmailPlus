@@ -994,11 +994,15 @@ textarea.form-input {
   border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden;
   min-width: 112px; height: 30px; flex-shrink: 0;
 }
+.temp-mail-view-tabs.single-tab {
+  grid-template-columns: minmax(0, 1fr); min-width: auto;
+}
 .temp-mail-view-tab {
   border: 0; border-right: 1px solid var(--border); background: var(--bg); color: var(--text-muted);
   padding: 0 8px; font-size: 0.72rem; cursor: pointer; white-space: nowrap;
 }
-.temp-mail-view-tab:last-child { border-right: 0; }
+.temp-mail-view-tab:last-child,
+.temp-mail-view-tabs.single-tab .temp-mail-view-tab { border-right: 0; }
 .temp-mail-view-tab:hover { background: var(--border-light); color: var(--text); }
 .temp-mail-view-tab.active { background: var(--clr-primary); color: #fff; }
 .temp-mail-view-tab:disabled { opacity: 0.45; cursor: not-allowed; }

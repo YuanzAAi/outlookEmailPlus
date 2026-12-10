@@ -588,6 +588,10 @@
             return Boolean(mailbox && mailbox.capabilities && mailbox.capabilities[capability]);
         }
 
+        function currentTempMailboxCanViewSent() {
+            return currentTempMailboxSupports('list_sent_messages') && currentTempMailboxSupports('send_message');
+        }
+
         function configureTempEmailDetailToolbar(mode) {
             const inboxMode = mode === 'inbox';
             const sentMode = mode === 'sent';
@@ -634,31 +638,48 @@
 
             const inboxTab = document.getElementById('tempEmailInboxTab');
             const sentTab = document.getElementById('tempEmailSentTab');
+            const viewTabs = document.getElementById('tempEmailViewTabs') || sentTab?.parentElement;
             const composeBtn = document.getElementById('tempEmailComposeBtn');
             const refreshBtn = document.getElementById('tempEmailRefreshBtn');
             const clearSentBtn = document.getElementById('tempEmailClearSentBtn');
+            const canSend = hasMailbox && currentTempMailboxSupports('send_message');
+            const canShowSent = hasMailbox && currentTempMailboxCanViewSent();
+
             if (inboxTab) inboxTab.classList.toggle('active', tempEmailViewMode === 'inbox');
+            if (viewTabs && viewTabs.classList) {
+                viewTabs.classList.toggle('single-tab', !canShowSent);
+            }
             if (sentTab) {
-                sentTab.classList.toggle('active', tempEmailViewMode === 'sent');
-                sentTab.disabled = !hasMailbox || !currentTempMailboxSupports('list_sent_messages');
+                sentTab.classList.toggle('active', canShowSent && tempEmailViewMode === 'sent');
+                sentTab.disabled = !canShowSent;
+                sentTab.style.display = canShowSent ? '' : 'none';
             }
             if (composeBtn) {
-                const canSend = hasMailbox && currentTempMailboxSupports('send_message');
                 composeBtn.disabled = !canSend;
                 composeBtn.style.display = canSend ? '' : 'none';
             }
             const replyBtn = document.getElementById('tempEmailReplyBtn');
             if (replyBtn) {
-                const canReply = hasMailbox && tempEmailViewMode === 'inbox' && currentTempMailboxSupports('send_message');
+                const canReply = canSend && tempEmailViewMode === 'inbox';
                 replyBtn.style.display = canReply ? '' : 'none';
                 replyBtn.disabled = !(canReply && currentEmailDetail);
             }
             if (refreshBtn) refreshBtn.style.display = hasMailbox && tempEmailViewMode !== 'compose' ? '' : 'none';
             if (clearSentBtn) {
-                clearSentBtn.style.display = hasMailbox && tempEmailViewMode === 'sent' && currentTempMailboxSupports('clear_sent_messages')
+                clearSentBtn.style.display = canShowSent && tempEmailViewMode === 'sent' && currentTempMailboxSupports('clear_sent_messages')
                     ? ''
                     : 'none';
             }
+        }
+
+        function syncCurrentTempMailboxViewControls() {
+            if (!currentAccount || !isTempEmailGroup) return;
+            // 能力刷新后若当前停留在已发送视图且发信能力被撤销，自动回退到收件箱，避免视图停留在已隐藏标签页
+            if (tempEmailViewMode === 'sent' && !currentTempMailboxCanViewSent()) {
+                switchTempEmailView('inbox');
+                return;
+            }
+            updateTempEmailViewControls();
         }
 
         function syncTempEmailProviderSelect(mailboxes, runtimeProvider = '') {
@@ -693,7 +714,7 @@
                 const tempPage = document.getElementById('page-temp-emails');
                 const isOnTempPage = Boolean(tempPage && tempPage.classList && !tempPage.classList.contains('page-hidden'));
                 if (isOnTempPage && currentAccount && isTempEmailGroup) {
-                    updateTempEmailViewControls();
+                    syncCurrentTempMailboxViewControls();
                 }
             } catch (_) {
                 // 静默降级，不打断用户当前页面
@@ -708,9 +729,7 @@
             if (!forceRefresh && accountsCache['temp']) {
                 syncTempEmailProviderSelect(accountsCache['temp']);
                 renderTempEmailList(accountsCache['temp']);
-                if (currentAccount && isTempEmailGroup) {
-                    updateTempEmailViewControls();
-                }
+                syncCurrentTempMailboxViewControls();
                 return;
             }
 
@@ -726,9 +745,7 @@
                     accountsCache['temp'] = data.emails;
                     syncTempEmailProviderSelect(data.emails, data.provider_name);
                     renderTempEmailList(data.emails);
-                    if (currentAccount && isTempEmailGroup) {
-                        updateTempEmailViewControls();
-                    }
+                    syncCurrentTempMailboxViewControls();
 
                     const group = groups.find(g => g.name === '临时邮箱');
                     if (group) {
@@ -1035,7 +1052,7 @@
                 showToast(translateAppTextLocal('请先选择一个临时邮箱'), 'warning');
                 return;
             }
-            if (normalizedMode === 'sent' && !currentTempMailboxSupports('list_sent_messages')) {
+            if (normalizedMode === 'sent' && !currentTempMailboxCanViewSent()) {
                 showToast(translateAppTextLocal('当前临时邮箱不支持发件箱'), 'warning');
                 return;
             }
@@ -1358,7 +1375,7 @@
                     tempComposeAttachments = [];
                     tempComposeReplyHeaders = null;
                     tempComposeIsReplyDraft = false;
-                    switchTempEmailView('sent');
+                    switchTempEmailView(currentTempMailboxCanViewSent() ? 'sent' : 'inbox');
                 } else {
                     showToast(`${mailboxEmail}: ${translateAppTextLocal('邮件已发送')}`, 'success');
                 }

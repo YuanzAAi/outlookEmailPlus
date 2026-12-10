@@ -398,9 +398,9 @@
                             <span class="column-title" id="tempEmailCurrentName" onclick="copyTempEmailCurrent()" title="点击复制邮箱地址" style="cursor:pointer;">选择一个临时邮箱</span>
                         </div>
                         <div class="temp-mail-header-actions" id="tempEmailViewActions" style="display:none;">
-                            <div class="temp-mail-view-tabs" role="tablist" aria-label="临时邮箱视图">
+                            <div class="temp-mail-view-tabs single-tab" id="tempEmailViewTabs" role="tablist" aria-label="临时邮箱视图">
                                 <button type="button" class="temp-mail-view-tab active" id="tempEmailInboxTab" onclick="switchTempEmailView('inbox')">收件箱</button>
-                                <button type="button" class="temp-mail-view-tab" id="tempEmailSentTab" onclick="switchTempEmailView('sent')">已发送</button>
+                                <button type="button" class="temp-mail-view-tab" id="tempEmailSentTab" onclick="switchTempEmailView('sent')" style="display:none;">已发送</button>
                             </div>
                             <button class="btn-icon temp-mail-compose-trigger" id="tempEmailComposeBtn" onclick="openTempEmailCompose()" title="写信" aria-label="写信" style="display:none;">✉</button>
                             <button class="btn-icon" id="tempEmailRefreshBtn" onclick="refreshCurrentTempEmailView()" title="刷新" aria-label="刷新">↻</button>

@@ -191,7 +191,20 @@ function createHarness(options = {}) {
   const attachmentInput = { disabled: false, value: '', click() { pickerClickCount += 1; } };
   const attachButton = { disabled: false, textContent: '📎 添加附件' };
   const attachmentList = { innerHTML: '', style: {} };
+  const makeClassList = (initial = []) => {
+    const classes = new Set(initial);
+    return {
+      contains: (name) => classes.has(name),
+      toggle: (name, force) => {
+        const shouldAdd = force === undefined ? !classes.has(name) : Boolean(force);
+        if (shouldAdd) classes.add(name);
+        else classes.delete(name);
+        return shouldAdd;
+      },
+    };
+  };
   const elements = {
+    'page-temp-emails': { classList: makeClassList(options.onTempPage ? [] : ['page-hidden']) },
     tempComposeSendBtn: sendButton,
     tempComposeAttachments: attachmentInput,
     tempComposeAttachBtn: attachButton,
@@ -216,8 +229,9 @@ function createHarness(options = {}) {
     tempEmailMessageList: { innerHTML: '' },
     tempEmailCurrentName: { textContent: '' },
     tempEmailViewActions: { style: {} },
-    tempEmailInboxTab: { classList: { toggle() {} } },
-    tempEmailSentTab: { classList: { toggle() {} }, disabled: false },
+    tempEmailViewTabs: { classList: makeClassList(['single-tab']) },
+    tempEmailInboxTab: { classList: makeClassList(['active']) },
+    tempEmailSentTab: { classList: makeClassList(), disabled: false, style: { display: 'none' } },
     tempEmailComposeBtn: { disabled: false, style: {} },
     tempEmailRefreshBtn: { style: {}, disabled: false, textContent: '↻', title: '' },
     tempEmailClearSentBtn: { style: {} },
@@ -329,6 +343,7 @@ function createHarness(options = {}) {
     this.__setIsTempGroup = (val) => { isTempEmailGroup = val; };
     this.__configureToolbar = (mode) => configureTempEmailDetailToolbar(mode);
     this.__selectTempEmail = (email) => selectTempEmail(email);
+    this.__switchView = (mode) => switchTempEmailView(mode);
     this.__updateViewControls = () => updateTempEmailViewControls();
     this.__send = () => sendTempEmailMessage({ preventDefault() {} });
     this.__replaceSendButton = (btn) => { __setSendButton(btn); };
@@ -499,21 +514,91 @@ function createHarness(options = {}) {
     throw new Error(`same-session success toast mismatch: ${JSON.stringify(h2.toasts)}`);
   }
 
-  // 场景 6：发信按钮随当前邮箱 send_message 能力动态显隐（纯收信隐藏，能力启用后立即显现）
-  const hVis = createHarness();
+  // 场景 6：写信按钮与已发送 Tab 随当前邮箱发信能力动态显隐与单列收敛（含撤销发信能力回退收件箱）
+  const hVis = createHarness({
+    onTempPage: true,
+    fetchImpl: async (url) => {
+      if (url === '/api/temp-emails') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            emails: [
+              { email: 'alpha@yuangod.cc.cd', capabilities: { send_message: false, list_sent_messages: true, clear_sent_messages: true } },
+              { email: 'beta@2001928.xyz', capabilities: { send_message: true, list_sent_messages: false } },
+              { email: 'recv@chosen1.cc.cd', capabilities: { send_message: false, list_sent_messages: true } },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: { status: 'ok' } }) };
+    },
+  });
   hVis.context.__selectTempEmail('recv@chosen1.cc.cd');
   if (hVis.elements.tempEmailComposeBtn.style.display !== 'none' || !hVis.elements.tempEmailComposeBtn.disabled) {
     throw new Error(`compose button should be hidden for receive-only mailbox: ${JSON.stringify(hVis.elements.tempEmailComposeBtn)}`);
+  }
+  if (
+    hVis.elements.tempEmailSentTab.style.display !== 'none'
+    || !hVis.elements.tempEmailSentTab.disabled
+    || !hVis.elements.tempEmailViewTabs.classList.contains('single-tab')
+  ) {
+    throw new Error('sent tab should be hidden and viewTabs single-tab for receive-only mailbox');
+  }
+  hVis.context.__switchView('sent');
+  if (hVis.context.__getState().tempEmailViewMode !== 'inbox') {
+    throw new Error('receive-only mailbox must stay in inbox when switching to sent');
   }
   hVis.context.__selectTempEmail('alpha@yuangod.cc.cd');
   if (hVis.elements.tempEmailComposeBtn.style.display !== '' || hVis.elements.tempEmailComposeBtn.disabled) {
     throw new Error(`compose button should be visible for send-capable mailbox: ${JSON.stringify(hVis.elements.tempEmailComposeBtn)}`);
   }
+  if (
+    hVis.elements.tempEmailSentTab.style.display !== ''
+    || hVis.elements.tempEmailSentTab.disabled
+    || hVis.elements.tempEmailViewTabs.classList.contains('single-tab')
+  ) {
+    throw new Error('sent tab should be visible and two-column for send-capable mailbox');
+  }
+  hVis.context.__switchView('sent');
+  if (hVis.context.__getState().tempEmailViewMode !== 'sent') {
+    throw new Error('send-capable mailbox should enter sent view');
+  }
+  // 模拟在已发送视图期间，同步域名后发信能力被撤销，应自动回退收件箱并隐藏已发送 Tab 与清空按钮
+  await hVis.context.__refreshCacheOnly();
+  if (
+    hVis.context.__getState().tempEmailViewMode !== 'inbox'
+    || hVis.elements.tempEmailSentTab.style.display !== 'none'
+    || !hVis.elements.tempEmailViewTabs.classList.contains('single-tab')
+    || hVis.elements.tempEmailClearSentBtn.style.display !== 'none'
+  ) {
+    throw new Error('revoking send capability while on sent view must fall back to inbox and hide sent controls');
+  }
+  // send_message=true 但 list_sent_messages=false 时仅显示写信，不显示已发送 Tab，发送后回退 inbox
+  hVis.context.__selectTempEmail('beta@2001928.xyz');
+  if (
+    hVis.elements.tempEmailComposeBtn.style.display !== ''
+    || hVis.elements.tempEmailSentTab.style.display !== 'none'
+    || !hVis.elements.tempEmailViewTabs.classList.contains('single-tab')
+  ) {
+    throw new Error('send-only mailbox without list_sent_messages must hide sent tab while keeping compose button');
+  }
+  hVis.context.__openCompose();
+  await hVis.context.__send();
+  if (hVis.context.__getState().tempEmailViewMode !== 'inbox') {
+    throw new Error('send-only mailbox without sentbox should fall back to inbox after sending');
+  }
   hVis.context.__selectTempEmail('recv@chosen1.cc.cd');
   hVis.context.accountsCache.temp[2].capabilities.send_message = true;
   hVis.context.__updateViewControls();
-  if (hVis.elements.tempEmailComposeBtn.style.display !== '' || hVis.elements.tempEmailComposeBtn.disabled) {
-    throw new Error(`compose button should dynamically appear once domain gains send capability: ${JSON.stringify(hVis.elements.tempEmailComposeBtn)}`);
+  if (
+    hVis.elements.tempEmailComposeBtn.style.display !== ''
+    || hVis.elements.tempEmailComposeBtn.disabled
+    || hVis.elements.tempEmailSentTab.style.display !== ''
+    || hVis.elements.tempEmailViewTabs.classList.contains('single-tab')
+  ) {
+    throw new Error(`compose & sent tab should dynamically appear once domain gains send capability`);
   }
 
   // 场景 7：回复按钮动态显隐 + 回复自动预填与标准 In-Reply-To / References 透传 + 美化附件按钮联动
