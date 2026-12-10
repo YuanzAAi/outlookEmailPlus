@@ -164,9 +164,13 @@
             // No-op: new layout uses topbar action buttons instead
         }
 
+        // 账号列表请求序号：切换分组/搜索时丢弃先发后至的旧响应
+        let accountListRequestSeq = 0;
+
         // 加载分组下的账号
         async function loadAccountsByGroup(groupId, forceRefresh = false, page = currentAccountPage) {
             const container = document.getElementById('accountList');
+            const requestSeq = ++accountListRequestSeq;
 
             // 保存当前滚动位置（forceRefresh 时恢复）
             const savedScrollTop = forceRefresh ? container.scrollTop : 0;
@@ -197,6 +201,9 @@
             try {
                 const response = await fetch(`/api/accounts?${queryKey}`);
                 const data = await response.json();
+                // 被后续请求取代且与当前视图的查询不一致时丢弃（同一查询仍应用，避免强制刷新结果被缓存命中挤掉）
+                const isCurrentQuery = groupId === currentGroupId && buildAccountListQueryKey(currentGroupId, currentAccountPage) === queryKey;
+                if (requestSeq !== accountListRequestSeq && !isCurrentQuery) return;
 
                 if (data.success) {
                     updateAccountListCache(groupId, data.accounts, data.pagination, queryKey);
@@ -213,6 +220,7 @@
                     // 这避免了首次加载、导航切换、分组切换时的 N×4 并发 API 请求
                 }
             } catch (error) {
+                if (requestSeq !== accountListRequestSeq) return;
                 container.innerHTML = `<div class="empty-state"><p>${translateAppTextLocal('加载失败')}</p></div>`;
                 if (typeof renderCompactErrorState === 'function') {
                     renderCompactErrorState(translateAppTextLocal('加载失败'));

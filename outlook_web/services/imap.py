@@ -314,7 +314,11 @@ def get_access_token_imap_result(client_id: str, refresh_token: str) -> Dict[str
             expires_in = int(payload.get("expires_in", 3599))
             ttl = max(0, expires_in - 60)
             with _token_cache_lock:
-                _token_cache[cache_key] = (access_token, time.monotonic() + ttl)
+                now = time.monotonic()
+                # 刷新令牌轮换后旧键不再被访问：写入时顺带清理过期 token，避免进程内缓存持续增长
+                for key in [k for k, (_, exp) in _token_cache.items() if exp <= now]:
+                    _token_cache.pop(key, None)
+                _token_cache[cache_key] = (access_token, now + ttl)
 
             return {"success": True, "access_token": access_token}
         except Exception as exc:
