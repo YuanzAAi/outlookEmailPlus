@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Dict
 
 from flask import jsonify, request
 
@@ -96,35 +96,43 @@ def api_get_temp_emails() -> Any:
 @login_required
 def api_update_temp_email_organization(email_addr: str) -> Any:
     data = request.get_json(silent=True) or {}
-    raw_group_id = data.get("group_id")
-    group_id = None
-    if raw_group_id not in (None, "", "temp"):
-        try:
-            group_id = int(raw_group_id)
-        except (TypeError, ValueError):
-            return build_error_response("INVALID_GROUP_ID", "分组参数无效", status=400)
-        if not groups_repo.get_group_by_id(group_id):
-            return build_error_response("GROUP_NOT_FOUND", "分组不存在", status=404)
+    # PATCH 语义：仅更新请求中出现的字段，未提供的分组/标签/收藏保持原值
+    changes: Dict[str, Any] = {}
+    if "group_id" in data:
+        raw_group_id = data.get("group_id")
+        group_id = None
+        if raw_group_id not in (None, "", "temp"):
+            try:
+                group_id = int(raw_group_id)
+            except (TypeError, ValueError):
+                return build_error_response("INVALID_GROUP_ID", "分组参数无效", status=400)
+            if not groups_repo.get_group_by_id(group_id):
+                return build_error_response("GROUP_NOT_FOUND", "分组不存在", status=404)
+        changes["group_id"] = group_id
 
-    raw_tag_ids = data.get("tag_ids") or []
-    if not isinstance(raw_tag_ids, list):
-        return build_error_response("INVALID_TAG_IDS", "标签参数无效", status=400)
-    try:
-        tag_ids = sorted({int(value) for value in raw_tag_ids if int(value) > 0})
-    except (TypeError, ValueError):
-        return build_error_response("INVALID_TAG_IDS", "标签参数无效", status=400)
-    valid_tag_ids = {int(tag["id"]) for tag in tags_repo.get_tags()}
-    if any(tag_id not in valid_tag_ids for tag_id in tag_ids):
-        return build_error_response("TAG_NOT_FOUND", "标签不存在", status=404)
+    if "tag_ids" in data:
+        raw_tag_ids = data.get("tag_ids") or []
+        if not isinstance(raw_tag_ids, list):
+            return build_error_response("INVALID_TAG_IDS", "标签参数无效", status=400)
+        try:
+            tag_ids = sorted({int(value) for value in raw_tag_ids if int(value) > 0})
+        except (TypeError, ValueError):
+            return build_error_response("INVALID_TAG_IDS", "标签参数无效", status=400)
+        valid_tag_ids = {int(tag["id"]) for tag in tags_repo.get_tags()}
+        if any(tag_id not in valid_tag_ids for tag_id in tag_ids):
+            return build_error_response("TAG_NOT_FOUND", "标签不存在", status=404)
+        changes["tag_ids"] = tag_ids
 
     starred = data.get("starred")
-    if starred is not None and not isinstance(starred, bool):
-        return build_error_response("INVALID_STARRED", "收藏参数无效", status=400)
+    if starred is not None:
+        if not isinstance(starred, bool):
+            return build_error_response("INVALID_STARRED", "收藏参数无效", status=400)
+        changes["starred"] = starred
 
-    if not temp_emails_repo.update_temp_email_organization(email_addr, group_id=group_id, tag_ids=tag_ids, starred=starred):
+    if not temp_emails_repo.update_temp_email_organization(email_addr, **changes):
         return build_error_response("TEMP_EMAIL_NOT_FOUND", "临时邮箱不存在", status=404)
-    starred_note = f", starred={starred}" if starred is not None else ""
-    log_audit("update", "temp_email", email_addr, f"更新分组和标签: group_id={group_id}, tags={tag_ids}{starred_note}")
+    change_note = ", ".join(f"{key}={value}" for key, value in changes.items()) or "无变更"
+    log_audit("update", "temp_email", email_addr, f"更新分组/标签/收藏: {change_note}")
     mailbox = temp_emails_repo.get_temp_email_by_address(email_addr, view="public")
     return jsonify({"success": True, "mailbox": mailbox})
 

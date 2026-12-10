@@ -2619,7 +2619,7 @@ ${details}
                 showToast(`${translateAppTextLocal('请求失败')}: ${e.message}`, 'error');
                 if (hintEl) { hintEl.textContent = `❌ 请求失败: ${e.message}`; }
             } finally {
-                if (btn) { btn.disabled = false; btn.textContent = translateAppTextLocal('☁ 从 CF Worker 同步域名'); }
+                if (btn) { btn.disabled = false; btn.innerHTML = `<span class="cf-logo-icon" aria-hidden="true"></span>${escapeHtml(translateAppTextLocal('从 CF Worker 同步域名'))}`; }
             }
         }
 

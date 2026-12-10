@@ -338,8 +338,10 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self._insert_temp_email(email_addr)
         with self.app.app_context():
             from outlook_web.repositories import groups as groups_repo
+            from outlook_web.repositories import tags as tags_repo
 
             group_id = groups_repo.add_group(f"star-group-{uuid.uuid4().hex}", "", "#123456", "")
+            tag_id = tags_repo.add_tag(f"star-tag-{uuid.uuid4().hex}", "#654321")
 
         def listed():
             listing = client.get("/api/temp-emails").get_json()["emails"]
@@ -374,10 +376,24 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
 
         resp = client.patch(
             f"/api/temp-emails/{email_addr}/organization",
-            json={"group_id": group_id, "tag_ids": [], "starred": False},
+            json={"group_id": group_id, "tag_ids": [tag_id]},
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertFalse(listed()["starred"])
+
+        # 仅提交 starred 时分组与标签保持不变（PATCH 局部更新）
+        resp = client.patch(f"/api/temp-emails/{email_addr}/organization", json={"starred": False})
+        self.assertEqual(resp.status_code, 200)
+        stored = listed()
+        self.assertFalse(stored["starred"])
+        self.assertEqual(stored["group_id"], group_id)
+        self.assertEqual([tag["id"] for tag in stored["tags"]], [tag_id])
+
+        # 空请求不改动任何字段
+        resp = client.patch(f"/api/temp-emails/{email_addr}/organization", json={})
+        self.assertEqual(resp.status_code, 200)
+        stored = listed()
+        self.assertEqual(stored["group_id"], group_id)
+        self.assertEqual([tag["id"] for tag in stored["tags"]], [tag_id])
 
     def test_get_temp_email_message_detail_returns_404_when_refresh_if_missing_is_false_and_cache_miss(
         self,

@@ -259,25 +259,37 @@ def get_temp_email_tags(temp_email_id: int) -> List[Dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+# 区分“未提供分组”（保持不变）与 group_id=None（移出自定义分组）
+_KEEP_GROUP = object()
+
+
 def update_temp_email_organization(
     email_addr: str,
     *,
-    group_id: Optional[int],
-    tag_ids: List[int],
+    group_id: Any = _KEEP_GROUP,
+    tag_ids: Optional[List[int]] = None,
     starred: Optional[bool] = None,
 ) -> bool:
+    """按字段局部更新分组/标签/收藏；未提供的字段保持原值。"""
     db = get_db()
     row = db.execute("SELECT id FROM temp_emails WHERE email = ? COLLATE NOCASE", (email_addr,)).fetchone()
     if not row:
         return False
     temp_email_id = int(row["id"])
-    db.execute("UPDATE temp_emails SET group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (group_id, temp_email_id))
-    # starred 为 None 时保持原收藏状态，兼容只更新分组/标签的调用方
+    if group_id is not _KEEP_GROUP:
+        db.execute("UPDATE temp_emails SET group_id = ? WHERE id = ?", (group_id, temp_email_id))
     if starred is not None:
         db.execute("UPDATE temp_emails SET starred = ? WHERE id = ?", (1 if starred else 0, temp_email_id))
-    db.execute("DELETE FROM temp_email_tags WHERE temp_email_id = ?", (temp_email_id,))
-    for tag_id in sorted(set(int(value) for value in tag_ids if int(value) > 0)):
-        db.execute("INSERT OR IGNORE INTO temp_email_tags (temp_email_id, tag_id) VALUES (?, ?)", (temp_email_id, tag_id))
+    if tag_ids is not None:
+        db.execute("DELETE FROM temp_email_tags WHERE temp_email_id = ?", (temp_email_id,))
+        for tag_id in sorted(set(int(value) for value in tag_ids if int(value) > 0)):
+            db.execute(
+                "INSERT OR IGNORE INTO temp_email_tags (temp_email_id, tag_id) VALUES (?, ?)",
+                (temp_email_id, tag_id),
+            )
+    # 任一字段有更新即刷新 updated_at（号池管理按该字段排序）；空请求保持不变
+    if group_id is not _KEEP_GROUP or starred is not None or tag_ids is not None:
+        db.execute("UPDATE temp_emails SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (temp_email_id,))
     db.commit()
     return True
 

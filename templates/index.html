@@ -373,8 +373,8 @@
                             <input type="search" id="tempEmailSearchInput" placeholder="搜索邮箱地址…" aria-label="搜索邮箱地址" autocomplete="off" oninput="filterTempEmails(this.value)">
                         </div>
                         <div style="padding:12px;border-bottom:1px solid var(--border-light);display:flex;flex-direction:column;gap:8px;">
-                            <select class="form-input" id="tempEmailProviderSelect" onchange="onTempEmailProviderChange(this.value)" title="选择创建邮箱的 Provider">
-                                <option value="cloudflare_temp_mail">☁ Cloudflare Temp Mail</option>
+                            <select class="form-input" id="tempEmailProviderSelect" data-provider="cloudflare_temp_mail" onchange="onTempEmailProviderChange(this.value)" title="选择创建邮箱的 Provider">
+                                <option value="cloudflare_temp_mail">Cloudflare Temp Mail</option>
                                 <option value="edumail">🎓 Edu Mail</option>
                                 <option value="__starred__">⭐ 收藏</option>
                             </select>
@@ -531,7 +531,7 @@
                                         <label class="provider-radio">
                                             <input type="radio" name="tempMailProvider" value="cloudflare_temp_mail" checked onchange="onTempMailProviderChange('cloudflare_temp_mail')">
                                             <span class="provider-radio-label">
-                                                <span class="provider-name">☁ Cloudflare Temp Mail</span>
+                                                <span class="provider-name"><span class="cf-logo-icon" aria-hidden="true"></span>Cloudflare Temp Mail</span>
                                                 <span class="provider-desc">CF Worker 部署的临时邮箱</span>
                                             </span>
                                         </label>
@@ -543,7 +543,7 @@
                         <!-- CF Worker 配置面板 -->
                         <div class="card" id="cfWorkerConfigPanel">
                             <div class="card-header">
-                                <div class="card-title">☁ Cloudflare Temp Email Worker 配置</div>
+                                <div class="card-title"><span class="cf-logo-icon" aria-hidden="true"></span>Cloudflare Temp Email Worker 配置</div>
                             </div>
                             <div class="card-body" style="padding: 1.5rem;">
                                 <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 1rem;">部署 dreamhunter2333/cloudflare_temp_email 后填写。</p>
@@ -559,7 +559,7 @@
                                 </div>
                                 <div class="form-group" style="margin-top: 0.75rem;">
                                     <button type="button" class="btn btn-secondary" id="btnSyncCfWorkerDomains" onclick="syncCfWorkerDomains()" style="font-size: 0.85rem;">
-                                        ☁ 从 CF Worker 同步域名
+                                        <span class="cf-logo-icon" aria-hidden="true"></span>从 CF Worker 同步域名
                                     </button>
                                     <div class="form-hint" id="cfWorkerSyncTime" style="margin-top: 0.4rem;">
                                         自动读取 CF Worker 的域名配置，同步至下方域名字段。

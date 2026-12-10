@@ -430,6 +430,9 @@
             const domainSelect = document.getElementById('tempEmailDomainSelect');
             const hint = document.getElementById('tempEmailOptionsHint');
             const status = document.getElementById('tempEmailOptionsStatus');
+            const providerSelect = document.getElementById('tempEmailProviderSelect');
+            // 供 CSS 按当前选项绘制 Provider 图标
+            if (providerSelect) providerSelect.dataset.provider = providerSelect.value;
             if (prefixInput) prefixInput.disabled = readOnlyView;
             document.querySelectorAll('.temp-email-create-action').forEach(button => {
                 button.disabled = readOnlyView;
@@ -983,25 +986,38 @@
             }
         }
 
-        // 收藏仅更新本地缓存并重绘列表，不整表重载，避免列表闪烁
+        // 临时邮箱列表当前是否可见：临时邮箱页，或普通邮箱页正展示临时邮箱分组
+        function isTempEmailListVisible() {
+            const isPageVisible = (pageId) => {
+                const page = document.getElementById(pageId);
+                return Boolean(page && page.classList && !page.classList.contains('page-hidden'));
+            };
+            if (isPageVisible('page-temp-emails')) return true;
+            if (!isPageVisible('page-mailbox')) return false;
+            const activeGroup = Array.isArray(groups) && typeof currentGroupId !== 'undefined'
+                ? groups.find(group => group.id === currentGroupId)
+                : null;
+            return Boolean(activeGroup && typeof isTempMailboxGroup === 'function' && isTempMailboxGroup(activeGroup));
+        }
+
+        // 收藏只提交 starred 字段（后端按字段局部更新），成功后更新缓存并重绘，不整表重载
         async function toggleTempEmailStar(email, buttonElement = null) {
             const mailbox = findTempMailbox(email);
             if (!mailbox || mailbox.edu_mail === true) return;
             const nextStarred = mailbox.starred !== true;
             if (buttonElement) buttonElement.disabled = true;
             try {
-                const data = await requestTempEmailOrganization(email, {
-                    group_id: mailbox.group_id || null,
-                    tag_ids: (mailbox.tags || []).map(tag => Number(tag.id)),
-                    starred: nextStarred
-                });
+                const data = await requestTempEmailOrganization(email, { starred: nextStarred });
                 const savedStarred = data.mailbox && typeof data.mailbox.starred === 'boolean'
                     ? data.mailbox.starred
                     : nextStarred;
                 // 请求期间缓存可能已被整表刷新替换，按地址重新定位后再写回
                 const latestMailbox = findTempMailbox(email);
                 if (latestMailbox) latestMailbox.starred = savedStarred;
-                renderTempEmailList(accountsCache['temp'] || []);
+                // 用户已切到其他分组/页面时不重绘，避免覆盖共享 #accountList
+                if (isTempEmailListVisible()) {
+                    renderTempEmailList(accountsCache['temp'] || []);
+                }
             } catch (error) {
                 if (buttonElement && document.body.contains(buttonElement)) buttonElement.disabled = false;
                 showToast(error.message || translateAppTextLocal('更新收藏失败'), 'error');

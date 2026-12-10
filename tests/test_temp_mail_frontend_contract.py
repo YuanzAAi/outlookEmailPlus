@@ -786,10 +786,12 @@ const filePath = process.argv[2] || process.argv[1];
 const code = fs.readFileSync(filePath, 'utf8');
 
 const style = () => ({ display: '' });
+let tempPageHidden = false;
 const elements = {
+  'page-temp-emails': { classList: { contains: (name) => name === 'page-hidden' && tempPageHidden } },
   accountList: { innerHTML: '' },
   tempEmailContainer: { innerHTML: '' },
-  tempEmailProviderSelect: { value: 'cloudflare_temp_mail', options: [] },
+  tempEmailProviderSelect: { value: 'cloudflare_temp_mail', options: [], dataset: {} },
   tempEmailDomainFilterSelect: { innerHTML: '', value: '', dataset: {} },
   tempEmailPrefixInput: { disabled: false, style: style() },
   tempEmailDomainSelect: { disabled: false, innerHTML: '', value: '', style: style() },
@@ -861,6 +863,7 @@ const assert = (cond, msg) => { if (!cond) throw new Error(`${msg}\n${elements.t
   assert(elements.tempEmailPrefixInput.style.display === 'none' && elements.tempEmailDomainSelect.style.display === 'none'
     && elements.tempEmailOptionsHint.style.display === 'none', 'creation controls must be hidden in starred view');
   assert(elements.tempEmailPrefixInput.disabled === true, 'prefix input must be disabled in starred view');
+  assert(elements.tempEmailProviderSelect.dataset.provider === '__starred__', 'select data-provider should follow the selected option');
   assert(cards() === 1 && elements.tempEmailContainer.innerHTML.includes('alpha@yuangod.cc.cd'), 'starred view should list only starred mailbox');
   assert(!elements.tempEmailContainer.innerHTML.includes('stu@edu.example'), 'edu mailbox must not appear in starred view');
   assert(elements.tempEmailDomainFilterSelect.value === '', 'stale domain filter should reset in starred view');
@@ -871,11 +874,10 @@ const assert = (cond, msg) => { if (!cond) throw new Error(`${msg}\n${elements.t
   assert(toasts.some(t => t.type === 'warning'), 'generate should warn in starred view');
   assert(!fetchCalls.some(call => String(call.url).includes('/generate')), 'generate must not call API in starred view');
 
-  // 场景 5：取消收藏后收藏视图为空并给出引导；请求保留原分组与标签
+  // 场景 5：取消收藏只提交 starred 字段；收藏视图为空并给出引导
   await run("toggleTempEmailStar('alpha@yuangod.cc.cd')");
   const unstarBody = JSON.parse(fetchCalls.filter(call => String(call.url).includes('/organization')).pop().init.body);
-  assert(unstarBody.starred === false && unstarBody.group_id === null && JSON.stringify(unstarBody.tag_ids) === '[7]',
-    `unexpected unstar payload: ${JSON.stringify(unstarBody)}`);
+  assert(JSON.stringify(unstarBody) === '{"starred":false}', `star toggle must only send starred: ${JSON.stringify(unstarBody)}`);
   assert(cards() === 0 && elements.tempEmailContainer.innerHTML.includes('暂无收藏的邮箱'), 'starred view should show empty state');
   assert(!elements.tempEmailContainer.innerHTML.includes('创建第一个临时邮箱'), 'starred empty state must not offer creation');
 
@@ -883,9 +885,17 @@ const assert = (cond, msg) => { if (!cond) throw new Error(`${msg}\n${elements.t
   elements.tempEmailProviderSelect.value = 'cloudflare_temp_mail';
   run("onTempEmailProviderChange('cloudflare_temp_mail')");
   assert(elements.tempEmailPrefixInput.style.display === '' && elements.tempEmailPrefixInput.disabled === false, 'creation controls must be restored');
+  assert(elements.tempEmailProviderSelect.dataset.provider === 'cloudflare_temp_mail', 'select data-provider should return to cloudflare');
   await run("toggleTempEmailStar('gamma@yuangod.cc.cd')");
   assert(run("findTempMailbox('gamma@yuangod.cc.cd').starred") === true, 'cache should record starred state');
   assert(cards() === 3 && (elements.tempEmailContainer.innerHTML.match(/is-starred/g) || []).length === 1, 'cloudflare view keeps all cards with filled star');
+
+  // 场景 7：收藏请求返回前已离开临时邮箱页且当前为普通分组时，只更新缓存不重绘共享 #accountList
+  tempPageHidden = true;
+  elements.accountList.innerHTML = 'NORMAL_ACCOUNTS';
+  await run("toggleTempEmailStar('beta@arthur6.com')");
+  assert(elements.accountList.innerHTML === 'NORMAL_ACCOUNTS', 'hidden temp list must not overwrite #accountList');
+  assert(run("findTempMailbox('beta@arthur6.com').starred") === true, 'cache should still record starred state');
 
   process.stdout.write('OK');
 })().catch((err) => {

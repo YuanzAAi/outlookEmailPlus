@@ -541,13 +541,13 @@
         '默认域名': 'Default Domain',
         '前缀规则（JSON）': 'Prefix Rules (JSON)',
         // ── 设置页：CF Worker 配置区 ──
-        '☁ Cloudflare Temp Email Worker 配置': '☁ Cloudflare Temp Email Worker Configuration',
+        'Cloudflare Temp Email Worker 配置': 'Cloudflare Temp Email Worker Configuration',
         '部署 dreamhunter2333/cloudflare_temp_email 后填写。': 'Fill in after deploying dreamhunter2333/cloudflare_temp_email.',
         'CF Worker 部署地址': 'CF Worker Base URL',
         'Cloudflare Worker 的部署 URL，不含尾部斜杠。': 'Cloudflare Worker deployment URL, without trailing slash.',
         'CF Worker Admin 密码': 'CF Worker Admin Password',
         '对应 CF Worker 环境变量 ADMIN_PASSWORDS 中的密码值。': 'Password value from the CF Worker ADMIN_PASSWORDS environment variable.',
-        '☁ 从 CF Worker 同步域名': '☁ Sync Domains from CF Worker',
+        '从 CF Worker 同步域名': 'Sync Domains from CF Worker',
         // 同步按钮提示（两种措辞变体）+ 只读域名字段标签
         '自动读取 CF Worker 的域名配置，同步至下方域名字段。': 'Automatically read CF Worker domain configuration and sync to the domain fields below.',
         '自动读取 CF Worker 的域名配置，同步至下方「临时邮箱可用域名」和「默认域名」。': 'Automatically read the CF Worker domain configuration and sync to the "Available Domains" and "Default Domain" fields below.',
