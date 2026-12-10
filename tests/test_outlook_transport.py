@@ -210,13 +210,15 @@ class OutlookTransportEndpointTests(unittest.TestCase):
 class ImapDeleteTests(unittest.TestCase):
     @patch("outlook_web.services.imap.imaplib.IMAP4_SSL")
     @patch("outlook_web.services.imap.get_access_token_imap_result")
-    def test_delete_uses_writable_folder_and_uid_commands(self, mock_token, mock_imap_cls):
+    def test_delete_uses_writable_folder_and_sequence_numbers(self, mock_token, mock_imap_cls):
+        """列表返回的是 SEARCH 序号，删除必须按序号 STORE，不能当作 UID。"""
         from outlook_web.services.imap import delete_emails_imap
 
         mock_token.return_value = {"success": True, "access_token": "token"}
         connection = MagicMock()
         connection.select.return_value = ("OK", [b"2"])
-        connection.uid.return_value = ("OK", [b""])
+        connection.store.return_value = ("OK", [b""])
+        connection.expunge.return_value = ("OK", [b""])
         mock_imap_cls.return_value = connection
 
         result = delete_emails_imap(
@@ -230,9 +232,10 @@ class ImapDeleteTests(unittest.TestCase):
 
         self.assertTrue(result["success"])
         connection.select.assert_called_once_with('"Junk"', readonly=False)
-        self.assertEqual(connection.uid.call_count, 2)
-        connection.uid.assert_any_call("STORE", "42", "+FLAGS.SILENT", "(\\Deleted)")
-        connection.uid.assert_any_call("STORE", "43", "+FLAGS.SILENT", "(\\Deleted)")
+        connection.uid.assert_not_called()
+        self.assertEqual(connection.store.call_count, 2)
+        connection.store.assert_any_call("42", "+FLAGS.SILENT", "(\\Deleted)")
+        connection.store.assert_any_call("43", "+FLAGS.SILENT", "(\\Deleted)")
         connection.expunge.assert_called_once_with()
 
     def test_delete_fallback_preserves_folder_for_both_imap_servers(self):

@@ -289,7 +289,7 @@ class NotificationDispatchTests(unittest.TestCase):
             with (
                 patch.dict(os.environ, {"TEMP_MAIL_INBOUND_PUSH_ENABLED": ""}, clear=False),
                 patch(
-                    "outlook_web.services.notification_dispatch.TempMailService.list_messages",
+                    "outlook_web.services.temp_mail_service.TempMailService.list_messages",
                     return_value=[],
                 ) as list_messages,
             ):
@@ -1352,7 +1352,7 @@ class NotificationDispatchTests(unittest.TestCase):
                     clear=False,
                 ),
                 patch(
-                    "outlook_web.services.notification_dispatch.TempMailService.list_messages",
+                    "outlook_web.services.temp_mail_service.TempMailService.list_messages",
                     return_value=[],  # 跳过远端 sync；DB 中已直接插入测试邮件
                 ),
                 patch("outlook_web.services.notification_dispatch.send_business_email_notification") as send_mock,
@@ -1381,7 +1381,7 @@ class NotificationDispatchTests(unittest.TestCase):
             with (
                 patch.dict(os.environ, {"TEMP_MAIL_INBOUND_PUSH_ENABLED": ""}, clear=False),
                 patch(
-                    "outlook_web.services.notification_dispatch.TempMailService.list_messages",
+                    "outlook_web.services.temp_mail_service.TempMailService.list_messages",
                     return_value=[],
                 ) as list_messages,
             ):
@@ -1406,7 +1406,7 @@ class NotificationDispatchTests(unittest.TestCase):
             with (
                 patch.dict(os.environ, {"TEMP_MAIL_INBOUND_PUSH_ENABLED": "true"}, clear=False),
                 patch(
-                    "outlook_web.services.notification_dispatch.TempMailService.list_messages",
+                    "outlook_web.services.temp_mail_service.TempMailService.list_messages",
                     return_value=[],
                 ) as list_messages,
             ):
@@ -1431,7 +1431,7 @@ class NotificationDispatchTests(unittest.TestCase):
             with (
                 patch.dict(os.environ, {"TEMP_MAIL_INBOUND_PUSH_ENABLED": "true"}, clear=False),
                 patch(
-                    "outlook_web.services.notification_dispatch.TempMailService.list_messages",
+                    "outlook_web.services.temp_mail_service.TempMailService.list_messages",
                     return_value=[],
                 ) as list_messages,
             ):

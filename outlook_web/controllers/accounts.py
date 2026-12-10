@@ -2581,8 +2581,9 @@ def api_trigger_scheduled_refresh() -> Any:
 def api_get_refresh_logs() -> Any:
     """获取所有账号的刷新历史（近半年）"""
     db = get_db()
-    limit = int(request.args.get("limit", 1000))
-    offset = int(request.args.get("offset", 0))
+    # limit 为负数时 SQLite 视为不限，统一夹到合理范围
+    limit = max(1, min(int(request.args.get("limit", 1000)), 1000))
+    offset = max(0, int(request.args.get("offset", 0)))
 
     cursor = db.execute(
         """
@@ -2618,8 +2619,8 @@ def api_get_refresh_logs() -> Any:
 def api_get_account_refresh_logs(account_id: int) -> Any:
     """获取单个账号的刷新历史"""
     db = get_db()
-    limit = int(request.args.get("limit", 50))
-    offset = int(request.args.get("offset", 0))
+    limit = max(1, min(int(request.args.get("limit", 50)), 1000))
+    offset = max(0, int(request.args.get("offset", 0)))
 
     cursor = db.execute(
         """

@@ -67,6 +67,13 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _ensure_claim_updated(conn: sqlite3.Connection, cursor: sqlite3.Cursor, action: str) -> None:
+    """条件更新未命中说明领取状态已被并发请求或租约回收改变，回滚并报错。"""
+    if cursor.rowcount == 0:
+        conn.execute("ROLLBACK")
+        raise PoolRepositoryError(f"领取状态已变化（可能已完成或租约已过期），无法 {action}", "not_claimed")
+
+
 def _parse_claimed_by(claimed_by: Optional[str]) -> tuple[str, str]:
     """从 claimed_by 字段解析 caller_id 和 task_id（兼容旧格式）。"""
     if not claimed_by:
@@ -458,7 +465,7 @@ def release(
     """
     now_str = _utcnow().isoformat() + "Z"
     conn.execute("BEGIN IMMEDIATE")
-    conn.execute(
+    cursor = conn.execute(
         """
         UPDATE accounts SET
             pool_status = 'available',
@@ -468,10 +475,11 @@ def release(
             claim_token = NULL,
             claimed_project_key = NULL,
             updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND pool_status = 'claimed' AND claim_token = ?
         """,
-        (now_str, account_id),
+        (now_str, account_id, claim_token),
     )
+    _ensure_claim_updated(conn, cursor, "release")
     conn.execute(
         """
         INSERT INTO account_claim_logs
@@ -526,7 +534,7 @@ def complete(
     now_str = _utcnow().isoformat() + "Z"
 
     conn.execute("BEGIN IMMEDIATE")
-    conn.execute(
+    cursor = conn.execute(
         """
         UPDATE accounts SET
             pool_status = ?,
@@ -540,7 +548,7 @@ def complete(
             success_count = success_count + ?,
             fail_count = fail_count + ?,
             updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND pool_status = 'claimed' AND claim_token = ?
         """,
         (
             new_pool_status,
@@ -550,8 +558,10 @@ def complete(
             0 if is_success else 1,
             now_str,
             account_id,
+            claim_token,
         ),
     )
+    _ensure_claim_updated(conn, cursor, "complete")
     if reuse_success:
         # 成功复用路径：写入/更新 project 维度的 success 统计
         # ON CONFLICT DO UPDATE 实现幂等：重复 success 不会产生重复行
@@ -602,11 +612,13 @@ def expire_stale_claims(conn: sqlite3.Connection) -> int:
         (now_str,),
     ).fetchall()
 
+    expired_count = 0
     for account in expired:
         caller_id, task_id = _parse_claimed_by(account["claimed_by"])
 
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
+        # 复查状态与 claim_token：查询后可能已被 complete/release，避免覆盖其结果
+        cursor = conn.execute(
             """
             UPDATE accounts SET
                 pool_status = 'cooldown',
@@ -618,10 +630,13 @@ def expire_stale_claims(conn: sqlite3.Connection) -> int:
                 fail_count = fail_count + 1,
                 last_result = 'lease_expired',
                 updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND pool_status = 'claimed' AND claim_token IS ?
             """,
-            (now_str, account["id"]),
+            (now_str, account["id"], account["claim_token"]),
         )
+        if cursor.rowcount == 0:
+            conn.execute("ROLLBACK")
+            continue
         conn.execute(
             """
             INSERT INTO account_claim_logs
@@ -631,17 +646,19 @@ def expire_stale_claims(conn: sqlite3.Connection) -> int:
             (account["id"], account["claim_token"], caller_id, task_id, now_str),
         )
         conn.execute("COMMIT")
+        expired_count += 1
 
-    return len(expired)
+    return expired_count
 
 
 def recover_cooldown(conn: sqlite3.Connection, cooldown_seconds: int) -> int:
+    # updated_at 混有 CURRENT_TIMESTAMP（空格分隔）与 ISO（T/Z）两种格式，按 julianday 比较避免字符串误判
     cutoff_str = (_utcnow() - timedelta(seconds=cooldown_seconds)).isoformat() + "Z"
     now_str = _utcnow().isoformat() + "Z"
     cursor = conn.execute(
         """
         UPDATE accounts SET pool_status = 'available', updated_at = ?
-        WHERE pool_status = 'cooldown' AND updated_at < ?
+        WHERE pool_status = 'cooldown' AND julianday(updated_at) < julianday(?)
         """,
         (now_str, cutoff_str),
     )
@@ -832,7 +849,7 @@ def release_temp_mailbox(
     """释放已领取的临时邮箱，恢复为 available。"""
     now_str = _utcnow().isoformat() + "Z"
     conn.execute("BEGIN IMMEDIATE")
-    conn.execute(
+    cursor = conn.execute(
         """
         UPDATE temp_emails SET
             pool_status = 'available',
@@ -841,10 +858,11 @@ def release_temp_mailbox(
             lease_expires_at = NULL,
             claim_token = NULL,
             updated_at = ?
-        WHERE id = ? AND COALESCE(source, '') != ?
+        WHERE id = ? AND COALESCE(source, '') != ? AND pool_status = 'claimed' AND claim_token = ?
         """,
-        (now_str, temp_id, ACCOUNT_BACKED_TEMP_MAIL_SOURCE),
+        (now_str, temp_id, ACCOUNT_BACKED_TEMP_MAIL_SOURCE, claim_token),
     )
+    _ensure_claim_updated(conn, cursor, "release")
     conn.execute("COMMIT")
 
 
@@ -861,7 +879,7 @@ def complete_temp_mailbox(
     new_pool_status = RESULT_TO_POOL_STATUS[result]
     now_str = _utcnow().isoformat() + "Z"
     conn.execute("BEGIN IMMEDIATE")
-    conn.execute(
+    cursor = conn.execute(
         """
         UPDATE temp_emails SET
             pool_status = ?,
@@ -871,10 +889,11 @@ def complete_temp_mailbox(
             claim_token = NULL,
             last_result = ?,
             updated_at = ?
-        WHERE id = ? AND COALESCE(source, '') != ?
+        WHERE id = ? AND COALESCE(source, '') != ? AND pool_status = 'claimed' AND claim_token = ?
         """,
-        (new_pool_status, result, now_str, temp_id, ACCOUNT_BACKED_TEMP_MAIL_SOURCE),
+        (new_pool_status, result, now_str, temp_id, ACCOUNT_BACKED_TEMP_MAIL_SOURCE, claim_token),
     )
+    _ensure_claim_updated(conn, cursor, "complete")
     conn.execute("COMMIT")
     return new_pool_status
 
@@ -908,7 +927,7 @@ def recover_cooldown_temp(conn: sqlite3.Connection, cooldown_seconds: int) -> in
     cursor = conn.execute(
         """
         UPDATE temp_emails SET pool_status = 'available', updated_at = ?
-        WHERE pool_status = 'cooldown' AND updated_at < ?
+        WHERE pool_status = 'cooldown' AND julianday(updated_at) < julianday(?)
           AND COALESCE(source, '') != ?
         """,
         (now_str, cutoff_str, ACCOUNT_BACKED_TEMP_MAIL_SOURCE),

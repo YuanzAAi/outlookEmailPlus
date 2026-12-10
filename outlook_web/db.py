@@ -53,6 +53,11 @@ def create_sqlite_connection(database_path: Optional[str] = None) -> sqlite3.Con
         conn.execute("PRAGMA busy_timeout = 5000")
     except Exception:
         pass
+    try:
+        # synchronous 按连接生效；WAL 模式下 NORMAL 不会损坏数据库，且避免每次提交都 fsync
+        conn.execute("PRAGMA synchronous = NORMAL")
+    except Exception:
+        pass
     return conn
 
 
@@ -613,6 +618,15 @@ def init_db(database_path: Optional[str] = None):
             """)
             cursor.execute("DROP TABLE temp_email_messages")
             cursor.execute("ALTER TABLE temp_email_messages_v2 RENAME TO temp_email_messages")
+        # 按邮箱（NOCASE）读取、去重与统计的查询走索引，避免逐封全表扫描及读穿正文溢出页
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_temp_email_messages_email_message
+            ON temp_email_messages(email_address COLLATE NOCASE, message_id)
+        """)
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_temp_email_messages_email_time
+            ON temp_email_messages(email_address COLLATE NOCASE, timestamp, created_at)
+        """)
 
         cursor.execute("PRAGMA table_info(audit_logs)")
         audit_columns = [col[1] for col in cursor.fetchall()]

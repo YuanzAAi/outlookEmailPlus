@@ -338,7 +338,7 @@ def load_temp_emails(
             FROM temp_emails AS te
             LEFT JOIN (
                 SELECT
-                    LOWER(email_address) AS email_key,
+                    email_address AS email_key,
                     MAX(
                         COALESCE(
                             NULLIF(timestamp, 0),
@@ -348,8 +348,8 @@ def load_temp_emails(
                     ) AS latest_message_at,
                     COUNT(*) AS message_count
                 FROM temp_email_messages
-                GROUP BY LOWER(email_address)
-            ) AS message_stats ON message_stats.email_key = LOWER(te.email)
+                GROUP BY email_address COLLATE NOCASE
+            ) AS message_stats ON message_stats.email_key = te.email COLLATE NOCASE
         """
     else:
         sql = "SELECT te.* FROM temp_emails AS te"
@@ -682,15 +682,31 @@ def save_temp_email_messages(email_addr: str, messages: List[Dict]) -> int:
                 raw_content = _choose_richer_temp_email_payload(existing.get("raw_content"), msg)
 
             has_html = bool(msg.get("has_html") or html_content or (existing and existing.get("has_html")))
+            # 原地更新（保留 id/created_at），内容未变化时不重写整行
             db.execute(
                 """
-                INSERT OR REPLACE INTO temp_email_messages
+                INSERT INTO temp_email_messages
                 (message_id, email_address, from_address, subject, content, html_content, has_html, timestamp, raw_content)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(email_address, message_id) DO UPDATE SET
+                    from_address = excluded.from_address,
+                    subject = excluded.subject,
+                    content = excluded.content,
+                    html_content = excluded.html_content,
+                    has_html = excluded.has_html,
+                    timestamp = excluded.timestamp,
+                    raw_content = excluded.raw_content
+                WHERE from_address IS NOT excluded.from_address
+                    OR subject IS NOT excluded.subject
+                    OR content IS NOT excluded.content
+                    OR html_content IS NOT excluded.html_content
+                    OR has_html IS NOT excluded.has_html
+                    OR timestamp IS NOT excluded.timestamp
+                    OR raw_content IS NOT excluded.raw_content
                 """,
                 (
                     message_id,
-                    email_addr,
+                    str(existing.get("email_address") or email_addr) if existing else email_addr,
                     from_address,
                     subject,
                     content,

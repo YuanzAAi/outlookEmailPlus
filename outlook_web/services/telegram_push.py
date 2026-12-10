@@ -117,7 +117,8 @@ def _send_telegram_message(bot_token: str, chat_id: str, text: str) -> bool:
             logger.warning("[telegram_push] send HTTP %s: %s", resp.status_code, resp.text[:200])
         return resp.ok
     except Exception as e:
-        logger.warning("[telegram_push] send failed: %s", e)
+        # 异常文本含请求 URL（/bot<token>/...），记录前脱敏
+        logger.warning("[telegram_push] send failed: %s", str(e).replace(bot_token, "***") if bot_token else e)
         return False
 
 

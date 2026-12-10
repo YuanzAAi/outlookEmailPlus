@@ -865,6 +865,9 @@ def api_delete_emails() -> Any:
                 f"删除邮件 {len(message_ids)} 封（{preferred_channel}）",
             )
             return jsonify(imap_result)
+        if imap_result.get("retryable") is False:
+            # 已发出删除标记，邮件序号可能已重排，不能再回退到其他通道重试
+            return jsonify(imap_result)
 
     response_data, method_used = email_delete_service.delete_emails_with_fallback(
         email_addr=email_addr,

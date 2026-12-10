@@ -25,6 +25,8 @@ TOKEN_URL_IMAP = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
 # IMAP 服务器配置
 IMAP_SERVER_NEW = "outlook.live.com"
 IMAP_PORT = 993
+# 连接与读写超时，避免握手或 FETCH 卡住时请求线程永久阻塞
+IMAP_TIMEOUT_SECONDS = 30
 
 _token_cache: Dict[str, tuple] = {}
 _token_cache_lock = threading.Lock()
@@ -244,9 +246,7 @@ def clear_imap_token_cache(client_id: str = None) -> None:
             _token_request_locks.clear()
         else:
             keys_to_remove = {
-                key
-                for key in (*_token_cache.keys(), *_token_request_locks.keys())
-                if key.startswith(f"{client_id}:")
+                key for key in (*_token_cache.keys(), *_token_request_locks.keys()) if key.startswith(f"{client_id}:")
             }
             for key in keys_to_remove:
                 _token_cache.pop(key, None)
@@ -369,7 +369,7 @@ def get_emails_imap_with_server(
 
     connection = None
     try:
-        connection = imaplib.IMAP4_SSL(server, IMAP_PORT)
+        connection = imaplib.IMAP4_SSL(server, IMAP_PORT, timeout=IMAP_TIMEOUT_SECONDS)
         auth_string = f"user={account}\1auth=Bearer {access_token}\1\1".encode("utf-8")
         connection.authenticate("XOAUTH2", lambda x: auth_string)
 
@@ -542,7 +542,7 @@ def fetch_and_detail_imap_with_server(
     connection = None
 
     try:
-        connection = imaplib.IMAP4_SSL(server, IMAP_PORT)
+        connection = imaplib.IMAP4_SSL(server, IMAP_PORT, timeout=IMAP_TIMEOUT_SECONDS)
         auth_string = f"user={account}\x01auth=Bearer {access_token}\x01\x01".encode("utf-8")
         connection.authenticate("XOAUTH2", lambda x: auth_string)
 
@@ -711,7 +711,7 @@ def get_email_detail_imap_with_server(
 
     connection = None
     try:
-        connection = imaplib.IMAP4_SSL(server, IMAP_PORT)
+        connection = imaplib.IMAP4_SSL(server, IMAP_PORT, timeout=IMAP_TIMEOUT_SECONDS)
         auth_string = f"user={account}\1auth=Bearer {access_token}\1\1".encode("utf-8")
         connection.authenticate("XOAUTH2", lambda x: auth_string)
 
@@ -792,44 +792,69 @@ def delete_emails_imap(
     server: str,
     folder: str = "inbox",
 ) -> Dict[str, Any]:
-    """通过 IMAP 删除邮件（永久删除）"""
+    """通过 IMAP 删除邮件（永久删除）。
+
+    列表与详情返回的是 SEARCH 得到的序号，删除按同一序号标记（不能当作 UID）。
+    序号在 expunge 后会重排：一旦发出 STORE，失败结果即标记 retryable=False，
+    上层不得再用同一批序号换服务器重试，以免删到其他邮件。
+    """
+    seqs = [str(message_id or "").strip() for message_id in message_ids]
+    invalid = [seq for seq in seqs if not seq.isdigit()]
+    if invalid:
+        return {
+            "success": False,
+            "success_count": 0,
+            "failed_count": len(seqs),
+            "errors": [f"{seq}: IMAP 邮件序号无效" for seq in invalid],
+        }
+
     token_result = get_access_token_imap_result(client_id, refresh_token)
     if not token_result.get("success"):
         return {"success": False, "error": token_result.get("error") or "获取 Access Token 失败"}
     access_token = token_result.get("access_token")
 
     imap = None
+    mutated = False
     try:
         auth_string = "user=%s\x01auth=Bearer %s\x01\x01" % (email_addr, access_token)
 
-        imap = imaplib.IMAP4_SSL(server, IMAP_PORT)
+        imap = imaplib.IMAP4_SSL(server, IMAP_PORT, timeout=IMAP_TIMEOUT_SECONDS)
         imap.authenticate("XOAUTH2", lambda x: auth_string.encode("utf-8"))
         selected_folder = _select_folder(imap, folder, readonly=False)
         if not selected_folder:
             return {"success": False, "error": "无法访问目标文件夹"}
 
-        success_count = 0
+        flagged: List[str] = []
         errors = []
-        for message_id in message_ids:
-            uid = str(message_id or "").strip()
-            if not uid.isdigit():
-                errors.append(f"{uid}: IMAP UID 无效")
-                continue
-            status, _ = imap.uid("STORE", uid, "+FLAGS.SILENT", "(\\Deleted)")
-            if status == "OK":
-                success_count += 1
-            else:
-                errors.append(f"{uid}: 删除标记失败")
-        if success_count:
-            imap.expunge()
+        for seq in seqs:
+            mutated = True
+            status, _ = imap.store(seq, "+FLAGS.SILENT", "(\\Deleted)")
+            if status != "OK":
+                errors.append(f"{seq}: 删除标记失败")
+                break
+            flagged.append(seq)
+        if errors:
+            # 尽力撤销本次已标记项（未 expunge，序号未变）
+            for seq in flagged:
+                imap.store(seq, "-FLAGS.SILENT", "(\\Deleted)")
+            return {
+                "success": False,
+                "success_count": 0,
+                "failed_count": len(seqs),
+                "errors": errors,
+                "retryable": False,
+            }
+        status, _ = imap.expunge()
+        if status != "OK":
+            return {"success": False, "error": "IMAP EXPUNGE 失败", "retryable": False}
         return {
-            "success": success_count == len(message_ids),
-            "success_count": success_count,
-            "failed_count": len(message_ids) - success_count,
-            "errors": errors,
+            "success": True,
+            "success_count": len(seqs),
+            "failed_count": 0,
+            "errors": [],
         }
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": str(e), "retryable": not mutated}
     finally:
         if imap:
             try:

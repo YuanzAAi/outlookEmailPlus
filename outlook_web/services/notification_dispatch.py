@@ -7,11 +7,12 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from outlook_web.repositories import accounts as accounts_repo
+from outlook_web.repositories import groups as groups_repo
 from outlook_web.repositories import notification_state as notification_state_repo
 from outlook_web.repositories import settings as settings_repo
 from outlook_web.repositories import temp_emails as temp_emails_repo
 from outlook_web.services import email_push, mailbox_resolver, webhook_push
-from outlook_web.services.temp_mail_service import TempMailError, TempMailService
+from outlook_web.services.temp_mail_service import TempMailError, get_temp_mail_service
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,16 @@ def _normalize_temp_email_source(temp_email: dict[str, Any]) -> dict[str, Any]:
 
 def list_email_notification_sources() -> list[dict[str, Any]]:
     accounts = [acc for acc in accounts_repo.load_accounts() if (acc.get("status") or "active") == "active"]
+    # load_accounts 不含分组代理，取件需与界面一致走分组代理
+    group_proxy_by_id: dict[Any, str] = {}
+    for acc in accounts:
+        group_id = acc.get("group_id")
+        if not group_id or acc.get("proxy_url"):
+            continue
+        if group_id not in group_proxy_by_id:
+            group = groups_repo.get_group_by_id(group_id)
+            group_proxy_by_id[group_id] = str((group or {}).get("proxy_url") or "")
+        acc["proxy_url"] = group_proxy_by_id[group_id]
     temp_emails = temp_emails_repo.load_temp_emails(visible_only=True, status="active")
     sources = [_normalize_account_source(acc) for acc in accounts] + [
         _normalize_temp_email_source(item) for item in temp_emails
@@ -231,7 +242,8 @@ def _fetch_temp_email_messages(source: dict[str, Any], since: str) -> list[dict[
     try:
         mailbox = source.get("temp_email") if source.get("account") else address
         mailbox = mailbox or address
-        TempMailService().list_messages(mailbox, sync_remote=sync_remote)
+        # 复用单例：共享按邮箱的同步锁与节流，避免与界面刷新重复请求上游
+        get_temp_mail_service().list_messages(mailbox, sync_remote=sync_remote)
     except (TempMailError, Exception):
         logger.warning(
             "[notification_dispatch] temp email sync failed address=%s",

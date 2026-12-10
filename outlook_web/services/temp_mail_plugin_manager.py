@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -92,10 +93,20 @@ def get_available_plugins() -> list[dict[str, Any]]:
     return list(_AVAILABLE_PLUGINS_CACHE)
 
 
+# 插件名即模块文件名，限制字符避免路径穿越写入/删除插件目录外的文件
+_PLUGIN_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _validate_plugin_name(plugin_name: str) -> None:
+    if not _PLUGIN_NAME_RE.match(plugin_name):
+        raise PluginManagerError("INVALID_PARAMS", "插件名称只能包含字母、数字和下划线", status=400)
+
+
 def install_plugin(name: str, *, url: str | None = None) -> dict[str, Any]:
     plugin_name = str(name or "").strip()
     if not plugin_name:
         raise PluginManagerError("INVALID_PARAMS", "缺少插件名称", status=400)
+    _validate_plugin_name(plugin_name)
 
     plugin_dir = _ensure_plugin_dir()
     target = plugin_dir / f"{plugin_name}.py"
@@ -185,6 +196,7 @@ def check_provider_in_use(provider_name: str) -> dict[str, Any]:
 
 def uninstall_plugin(name: str, *, clean_config: bool = False) -> dict[str, Any]:
     plugin_name = str(name or "").strip()
+    _validate_plugin_name(plugin_name)
     target = _get_plugin_dir() / f"{plugin_name}.py"
     if not target.exists():
         raise PluginManagerError("PLUGIN_NOT_INSTALLED", f"插件 {plugin_name} 未安装", status=404)

@@ -355,6 +355,8 @@ def release_claim(
         )
 
         pool_repo.release(conn, account_id, claim_token, caller_id, task_id, reason)
+    except pool_repo.PoolRepositoryError as e:
+        raise PoolServiceError(str(e), e.error_code, http_status=409) from e
     finally:
         conn.close()
 
@@ -452,6 +454,8 @@ def complete_claim(
             _delete_cf_mailbox_nonblocking(email=row["email"], meta=meta_obj)
 
         return new_status
+    except pool_repo.PoolRepositoryError as e:
+        raise PoolServiceError(str(e), e.error_code, http_status=409) from e
     finally:
         conn.close()
 

@@ -87,10 +87,12 @@ def delete_emails_with_fallback(
         return imap_res, "imap_new"
     method_errors["imap_new"] = imap_res.get("error") or imap_res
 
-    imap_old_res = delete_emails_imap(email_addr, client_id, refresh_token, message_ids, imap_server_old, folder)
-    if imap_old_res.get("success"):
-        return imap_old_res, "imap_old"
-    method_errors["imap_old"] = imap_old_res.get("error") or imap_old_res
+    # 新服务器已发出删除标记（序号可能已重排）时，不再用同一批序号换服务器重试
+    if imap_res.get("retryable") is not False:
+        imap_old_res = delete_emails_imap(email_addr, client_id, refresh_token, message_ids, imap_server_old, folder)
+        if imap_old_res.get("success"):
+            return imap_old_res, "imap_old"
+        method_errors["imap_old"] = imap_old_res.get("error") or imap_old_res
 
     summary = summarize_fallback_failures(
         method_errors,

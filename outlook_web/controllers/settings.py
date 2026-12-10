@@ -1680,7 +1680,8 @@ def api_test_telegram_proxy() -> Any:
             {
                 "success": True,
                 "ok": False,
-                "message": f"连接失败：{exc}",
+                # 异常文本含请求 URL（/bot<token>/...），只返回脱敏后的信息
+                "message": f"连接失败：{str(exc).replace(bot_token, '***')}",
                 "latency_ms": latency_ms,
             }
         )
