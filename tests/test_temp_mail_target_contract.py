@@ -748,12 +748,19 @@ class TempMailTargetContractTests(unittest.TestCase):
             "tempEmailInboxTab",
             "tempEmailSentTab",
             "tempEmailComposeBtn",
+            "tempEmailReplyBtn",
             "tempEmailClearSentBtn",
             "tempEmailSentDeleteBtn",
         ):
             self.assertIn(f'id="{element_id}"', index_html)
+        # 回复按钮位于删除按钮左侧
+        self.assertLess(
+            index_html.index('id="tempEmailReplyBtn"'),
+            index_html.index('id="tempEmailInboxDeleteBtn"'),
+        )
         self.assertIn("function switchTempEmailView(mode)", temp_js)
         self.assertIn("function openTempEmailCompose()", temp_js)
+        self.assertIn("function replyTempEmailMessage()", temp_js)
         self.assertIn("async function loadTempEmailSentMessages(email)", temp_js)
         self.assertIn("/sent?limit=100&offset=0", temp_js)
         self.assertIn("tempEmailViewMode !== 'inbox'", temp_js)

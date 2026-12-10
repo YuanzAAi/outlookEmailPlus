@@ -125,9 +125,16 @@ class TempMailFrontendContractTest(unittest.TestCase):
 
         for token in (
             'id="tempComposeAttachments"',
+            'id="tempComposeAttachBtn"',
             'id="tempComposeAttachmentList"',
+            "temp-mail-file-input-hidden",
+            "function triggerTempComposeAttachmentPicker(",
             "function handleTempComposeAttachmentSelect(",
             "function removeTempComposeAttachment(",
+            "function replyTempEmailMessage(",
+            "function parseTempReplyRecipient(",
+            "function formatTempReplySubject(",
+            "function buildTempReplyHeaders(",
             "function escapeTempHtmlAttr(",
             "function isTempComposeSending(",
             "function readFileAsPureBase64(",
@@ -137,6 +144,7 @@ class TempMailFrontendContractTest(unittest.TestCase):
             "'.ade'",
             "'.exe'",
             "payload.attachments = encodedAttachments;",
+            "payload.in_reply_to = replyHeadersSnapshot.in_reply_to;",
             "let tempEmailComposeSeq = 0;",
             "let tempComposeSendingSeq = 0;",
             "const composeSeq = tempEmailComposeSeq;",
@@ -179,25 +187,38 @@ const code = fs.readFileSync(filePath, 'utf8');
 
 function createHarness(options = {}) {
   const sendButton = { disabled: false, textContent: '发送' };
-  const attachmentInput = { disabled: false, value: '' };
-  const attachmentList = { innerHTML: '' };
+  let pickerClickCount = 0;
+  const attachmentInput = { disabled: false, value: '', click() { pickerClickCount += 1; } };
+  const attachButton = { disabled: false, textContent: '📎 添加附件' };
+  const attachmentList = { innerHTML: '', style: {} };
   const elements = {
     tempComposeSendBtn: sendButton,
     tempComposeAttachments: attachmentInput,
+    tempComposeAttachBtn: attachButton,
     tempComposeAttachmentList: attachmentList,
     tempComposeFromName: { value: 'Origin' },
     tempComposeTo: { value: 'probe@yuangod.cc.cd', focus() {} },
     tempComposeToName: { value: 'Probe' },
     tempComposeSubject: { value: 'Race test' },
-    tempComposeContent: { value: 'Body' },
-    tempComposeFormat: { value: 'text' },
+    tempComposeContent: { value: 'Body', focus() {}, setSelectionRange() {} },
+    tempComposeFormat: { value: 'text', disabled: false },
+    accountList: { innerHTML: 'NORMAL_ACCOUNTS' },
+    tempEmailContainer: { innerHTML: '' },
     tempEmailDetail: { innerHTML: '' },
+    tempEmailDetailTitle: { textContent: '' },
+    tempEmailDetailBackBtn: { style: {} },
+    tempEmailFullscreenBtn: { style: {} },
+    tempEmailVerificationBtn: { style: {} },
+    tempEmailTrustLabel: { style: {} },
+    tempEmailReplyBtn: { style: { display: 'none' } },
+    tempEmailInboxDeleteBtn: { style: {} },
+    tempEmailSentDeleteBtn: { style: { display: 'none' } },
     tempEmailMessageList: { innerHTML: '' },
     tempEmailCurrentName: { textContent: '' },
     tempEmailViewActions: { style: {} },
     tempEmailInboxTab: { classList: { toggle() {} } },
     tempEmailSentTab: { classList: { toggle() {} }, disabled: false },
-    tempEmailComposeBtn: { disabled: false },
+    tempEmailComposeBtn: { disabled: false, style: {} },
     tempEmailRefreshBtn: { style: {}, disabled: false, textContent: '↻', title: '' },
     tempEmailClearSentBtn: { style: {} },
   };
@@ -233,6 +254,7 @@ function createHarness(options = {}) {
       temp: [
         { email: 'alpha@yuangod.cc.cd', capabilities: { send_message: true, list_sent_messages: true } },
         { email: 'beta@2001928.xyz', capabilities: { send_message: true, list_sent_messages: true } },
+        { email: 'recv@chosen1.cc.cd', capabilities: { send_message: false, list_sent_messages: true } },
       ],
     },
     groups: [],
@@ -294,10 +316,20 @@ function createHarness(options = {}) {
     });
     this.__setAttachments = (files) => { tempComposeAttachments = files; renderTempComposeAttachmentList(); };
     this.__selectFiles = (files) => handleTempComposeAttachmentSelect({ target: { files, value: 'picked' } });
+    this.__triggerAttachPicker = () => triggerTempComposeAttachmentPicker();
     this.__removeAttachment = (idx) => removeTempComposeAttachment(idx);
     this.__renderAttachments = () => renderTempComposeAttachmentList();
     this.__openCompose = () => openTempEmailCompose();
+    this.__replyCurrent = () => replyTempEmailMessage();
+    this.__parseReplyRecipient = (detail) => parseTempReplyRecipient(detail);
+    this.__buildReplyHeaders = (detail) => buildTempReplyHeaders(detail);
+    this.__refreshCacheOnly = () => refreshTempEmailsCacheOnly();
+    this.__getTempDetail = (id, idx) => getTempEmailDetail(id, idx);
+    this.__setCurrentEmailDetail = (detail) => { currentEmailDetail = detail; };
+    this.__setIsTempGroup = (val) => { isTempEmailGroup = val; };
+    this.__configureToolbar = (mode) => configureTempEmailDetailToolbar(mode);
     this.__selectTempEmail = (email) => selectTempEmail(email);
+    this.__updateViewControls = () => updateTempEmailViewControls();
     this.__send = () => sendTempEmailMessage({ preventDefault() {} });
     this.__replaceSendButton = (btn) => { __setSendButton(btn); };
   `, Object.assign(context, {
@@ -313,6 +345,8 @@ function createHarness(options = {}) {
     apiErrors,
     viewSwitchCalls,
     sendButton,
+    attachButton,
+    getPickerClickCount: () => pickerClickCount,
     attachmentInput,
     attachmentList,
     elements,
@@ -463,6 +497,168 @@ function createHarness(options = {}) {
   }
   if (h2.toasts.length !== 1 || h2.toasts[0].msg !== '邮件已发送') {
     throw new Error(`same-session success toast mismatch: ${JSON.stringify(h2.toasts)}`);
+  }
+
+  // 场景 6：发信按钮随当前邮箱 send_message 能力动态显隐（纯收信隐藏，能力启用后立即显现）
+  const hVis = createHarness();
+  hVis.context.__selectTempEmail('recv@chosen1.cc.cd');
+  if (hVis.elements.tempEmailComposeBtn.style.display !== 'none' || !hVis.elements.tempEmailComposeBtn.disabled) {
+    throw new Error(`compose button should be hidden for receive-only mailbox: ${JSON.stringify(hVis.elements.tempEmailComposeBtn)}`);
+  }
+  hVis.context.__selectTempEmail('alpha@yuangod.cc.cd');
+  if (hVis.elements.tempEmailComposeBtn.style.display !== '' || hVis.elements.tempEmailComposeBtn.disabled) {
+    throw new Error(`compose button should be visible for send-capable mailbox: ${JSON.stringify(hVis.elements.tempEmailComposeBtn)}`);
+  }
+  hVis.context.__selectTempEmail('recv@chosen1.cc.cd');
+  hVis.context.accountsCache.temp[2].capabilities.send_message = true;
+  hVis.context.__updateViewControls();
+  if (hVis.elements.tempEmailComposeBtn.style.display !== '' || hVis.elements.tempEmailComposeBtn.disabled) {
+    throw new Error(`compose button should dynamically appear once domain gains send capability: ${JSON.stringify(hVis.elements.tempEmailComposeBtn)}`);
+  }
+
+  // 场景 7：回复按钮动态显隐 + 回复自动预填与标准 In-Reply-To / References 透传 + 美化附件按钮联动
+  const hReply = createHarness();
+  hReply.context.__selectTempEmail('recv@chosen1.cc.cd');
+  hReply.context.__configureToolbar('inbox');
+  if (hReply.elements.tempEmailReplyBtn.style.display !== 'none') {
+    throw new Error('reply button must be hidden for receive-only mailbox');
+  }
+  hReply.context.__selectTempEmail('alpha@yuangod.cc.cd');
+  hReply.context.__configureToolbar('inbox');
+  if (hReply.elements.tempEmailReplyBtn.style.display !== '') {
+    throw new Error('reply button must be visible on inbox detail for send-capable mailbox');
+  }
+  hReply.context.__configureToolbar('sent');
+  if (hReply.elements.tempEmailReplyBtn.style.display !== 'none') {
+    throw new Error('reply button must be hidden on sent detail');
+  }
+  hReply.context.__configureToolbar('inbox');
+  hReply.context.__setCurrentEmailDetail({
+    id: 'cf_1519',
+    from: 'SheerID <noreply@sheerid.com>',
+    reply_to: 'SheerID Support <verification-help@sheerid.com>',
+    subject: '[SheerID] Manual Verification',
+    body: '<p>Please upload your <b>student ID</b>.</p>',
+    body_type: 'html',
+    text_content: 'Please upload your student ID.',
+    date: '2026-12-10T01:00:00Z',
+    rfc_message_id: '<msg-1519@sheerid.com>',
+    references: '<root-1000@sheerid.com>',
+  });
+  hReply.context.__replyCurrent();
+  if (hReply.elements.tempComposeTo.value !== 'verification-help@sheerid.com') {
+    throw new Error(`unexpected reply recipient: ${hReply.elements.tempComposeTo.value}`);
+  }
+  if (hReply.elements.tempComposeToName.value !== 'SheerID Support') {
+    throw new Error(`unexpected reply recipient name: ${hReply.elements.tempComposeToName.value}`);
+  }
+  if (hReply.elements.tempComposeSubject.value !== 'Re: [SheerID] Manual Verification') {
+    throw new Error(`unexpected reply subject: ${hReply.elements.tempComposeSubject.value}`);
+  }
+  if (!hReply.elements.tempComposeContent.value.includes('> Please upload your student ID.')) {
+    throw new Error(`quoted body missing: ${hReply.elements.tempComposeContent.value}`);
+  }
+  // 附件触发按钮联动 hidden file input 且满 5 个后禁用
+  hReply.context.__triggerAttachPicker();
+  if (hReply.getPickerClickCount() !== 1) {
+    throw new Error(`expected picker click count 1, got ${hReply.getPickerClickCount()}`);
+  }
+  hReply.context.__selectFiles([
+    { name: 'doc.pdf', size: 100, type: 'application/pdf' },
+  ]);
+  if (hReply.attachButton.disabled) {
+    throw new Error('attach button should stay enabled with 1/5 attachments');
+  }
+  const pReply = hReply.context.__send();
+  await Promise.resolve();
+  if (!hReply.attachButton.disabled) {
+    throw new Error('attach button must be disabled while sending');
+  }
+  hReply.resolveRead('JVBERi0x');
+  await pReply;
+  const sentBody = JSON.parse(hReply.fetchCalls[0].init.body);
+  if (sentBody.in_reply_to !== '<msg-1519@sheerid.com>') {
+    throw new Error(`missing in_reply_to in reply send payload: ${JSON.stringify(sentBody)}`);
+  }
+  if (sentBody.references !== '<root-1000@sheerid.com> <msg-1519@sheerid.com>') {
+    throw new Error(`unexpected references in reply send payload: ${JSON.stringify(sentBody)}`);
+  }
+  if (!Array.isArray(sentBody.attachments) || sentBody.attachments[0].filename !== 'doc.pdf') {
+    throw new Error(`reply attachment missing: ${JSON.stringify(sentBody)}`);
+  }
+  if (sentBody.is_html !== false || !hReply.elements.tempComposeFormat.disabled) {
+    throw new Error(`reply draft must stay locked to plain text: is_html=${sentBody.is_html}, disabled=${hReply.elements.tempComposeFormat.disabled}`);
+  }
+
+  // 场景 8：嵌套 RFC 5322 注释、域字面量含 > 的 References 与后端明确 reply_to_email 优先级
+  const parsedComment = hReply.context.__parseReplyRecipient({
+    reply_to: '( old@example.org ) sender@example.com',
+  });
+  if (parsedComment.email !== 'sender@example.com') {
+    throw new Error(`comment hijacked reply recipient: ${JSON.stringify(parsedComment)}`);
+  }
+  const parsedNestedComment = hReply.context.__parseReplyRecipient({
+    reply_to: 'sender@example.com (outer (inner) <wrong@example.com>)',
+  });
+  if (parsedNestedComment.email !== 'sender@example.com') {
+    throw new Error(`nested comment hijacked reply recipient: ${JSON.stringify(parsedNestedComment)}`);
+  }
+  const literalHeaders = hReply.context.__buildReplyHeaders({
+    rfc_message_id: '<cur@[a>b]>',
+    references: '<root@[host>name]><mid@example.com>',
+  });
+  if (!literalHeaders || literalHeaders.references !== '<root@[host>name]> <mid@example.com> <cur@[a>b]>') {
+    throw new Error(`domain-literal references lost token: ${JSON.stringify(literalHeaders)}`);
+  }
+  const parsedExplicit = hReply.context.__parseReplyRecipient({
+    reply_to_email: 'right@example.com',
+    reply_to_name: 'Support <wrong@example.com>',
+    reply_to: 'Support <wrong@example.com> <right@example.com>',
+  });
+  if (parsedExplicit.email !== 'right@example.com' || parsedExplicit.name !== 'Support <wrong@example.com>') {
+    throw new Error(`explicit reply_to_email ignored: ${JSON.stringify(parsedExplicit)}`);
+  }
+
+  // 场景 9：即便 isTempEmailGroup 仍为 true，只要不在临时邮箱页面，refreshTempEmailsCacheOnly 也不得覆盖 #accountList
+  const hCache = createHarness({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        emails: [{ email: 'alpha@yuangod.cc.cd', capabilities: { send_message: true } }],
+      }),
+    }),
+  });
+  hCache.context.__setIsTempGroup(true);
+  await hCache.context.__refreshCacheOnly();
+  if (hCache.elements.accountList.innerHTML !== 'NORMAL_ACCOUNTS') {
+    throw new Error(`refreshTempEmailsCacheOnly clobbered #accountList: ${hCache.elements.accountList.innerHTML}`);
+  }
+
+  // 场景 10：开始加载新邮件详情时立即清空 currentEmailDetail 并禁用回复按钮
+  let resolveDetailFetch = null;
+  const hDet = createHarness({
+    fetchImpl: () => new Promise((resolve) => {
+      resolveDetailFetch = () => resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, email: { id: 'cf_2', from: 'b@example.com', subject: 'Second' } }),
+      });
+    }),
+  });
+  hDet.context.__selectTempEmail('alpha@yuangod.cc.cd');
+  hDet.context.__setCurrentEmailDetail({ id: 'cf_1', from: 'a@example.com', subject: 'First' });
+  hDet.context.__configureToolbar('inbox');
+  const detailPromise = hDet.context.__getTempDetail('cf_2', 1);
+  if (!hDet.elements.tempEmailReplyBtn.disabled) {
+    throw new Error('reply button must be disabled while loading new email detail');
+  }
+  hDet.context.renderEmailDetail = () => {};
+  resolveDetailFetch();
+  await detailPromise;
+  if (hDet.elements.tempEmailReplyBtn.disabled) {
+    throw new Error('reply button should be enabled after new email detail loads');
   }
 
   process.stdout.write('OK');

@@ -268,6 +268,26 @@ def api_get_temp_email_message_detail(email_addr: str, message_id: str) -> Any:
         if has_html and inline_resources:
             body = rewrite_html_with_inline_resources(body or "", inline_resources)
 
+        from outlook_web.services.temp_mail_provider_cf import _parse_mime_mailbox
+
+        reply_to_email = str(raw_payload.get("reply_to_email") or "").strip()
+        reply_to_name = str(raw_payload.get("reply_to_name") or "").strip()
+        if not reply_to_email:
+            for candidate_header in (
+                raw_payload.get("reply_to"),
+                raw_payload.get("header_from"),
+                raw_payload.get("sender"),
+                detail.get("from_address"),
+            ):
+                parsed_name, parsed_email = _parse_mime_mailbox(candidate_header)
+                if parsed_email:
+                    reply_to_email = parsed_email
+                    reply_to_name = parsed_name
+                    break
+        reply_to = reply_to_email
+        rfc_message_id = str(raw_payload.get("rfc_message_id") or raw_payload.get("raw_message_id") or "").strip()
+        references = str(raw_payload.get("references") or "").strip()
+
         return jsonify(
             {
                 "success": True,
@@ -278,6 +298,12 @@ def api_get_temp_email_message_detail(email_addr: str, message_id: str) -> Any:
                     "subject": detail.get("subject", "无主题"),
                     "body": body,
                     "body_type": "html" if has_html else "text",
+                    "text_content": detail.get("content", ""),
+                    "reply_to": reply_to,
+                    "reply_to_email": reply_to_email,
+                    "reply_to_name": reply_to_name,
+                    "rfc_message_id": rfc_message_id,
+                    "references": references,
                     "date": detail.get("created_at", ""),
                     "timestamp": detail.get("timestamp", 0),
                     "inline_resources": inline_resources,
@@ -405,6 +431,10 @@ def api_send_temp_email_message(email_addr: str) -> Any:
     }
     if "attachments" in body:
         send_kwargs["attachments"] = body.get("attachments")
+    if "in_reply_to" in body:
+        send_kwargs["in_reply_to"] = body.get("in_reply_to")
+    if "references" in body:
+        send_kwargs["references"] = body.get("references")
     try:
         result = temp_mail_service.send_message(email_addr, **send_kwargs)
         attachments = body.get("attachments")

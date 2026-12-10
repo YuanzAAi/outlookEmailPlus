@@ -102,6 +102,8 @@ class TempMailProviderBase(ABC):
         from_name: str = "",
         to_name: str = "",
         attachments: list[dict[str, Any]] | None = None,
+        in_reply_to: str = "",
+        references: str = "",
     ) -> dict[str, Any]:
         raise NotImplementedError
 

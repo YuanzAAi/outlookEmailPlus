@@ -171,6 +171,10 @@ def api_external_send_temp_email(email_addr: str):
         }
         if "attachments" in body:
             send_kwargs["attachments"] = body.get("attachments")
+        if "in_reply_to" in body:
+            send_kwargs["in_reply_to"] = body.get("in_reply_to")
+        if "references" in body:
+            send_kwargs["references"] = body.get("references")
         result = temp_mail_service.send_message(mailbox, **send_kwargs)
         audit_details: dict[str, Any] = {
             "to": send_kwargs["to_email"],

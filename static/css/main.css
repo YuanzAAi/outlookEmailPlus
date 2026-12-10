@@ -1010,12 +1010,30 @@ textarea.form-input {
 .temp-mail-compose-actions { display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
 .temp-mail-compose textarea.form-input { min-height: 240px; font-family: var(--font-mono); resize: vertical; }
 .temp-mail-compose .form-input[readonly] { color: var(--text-muted); background: var(--border-light); }
-.temp-mail-compose-attachments-header {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+.temp-mail-compose-reply-banner {
+  display: inline-flex; align-items: center; gap: 6px; margin-bottom: 12px;
+  padding: 4px 10px; border-radius: var(--radius); font-size: 0.78rem;
+  border: 1px solid var(--border); background: var(--border-light); color: var(--text-muted);
 }
+.temp-mail-file-input-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.temp-mail-compose-attachments { position: relative; }
+.temp-mail-compose-attachments-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.temp-mail-attachment-trigger {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--border); background: var(--bg-card); color: var(--text);
+}
+.temp-mail-attachment-trigger:hover:not(:disabled) {
+  border-color: var(--clr-primary); color: var(--clr-primary); background: var(--border-light);
+}
+.temp-mail-attachment-trigger:disabled { opacity: 0.55; cursor: not-allowed; }
 .temp-mail-compose-attachments-hint { font-size: 0.76rem; color: var(--text-muted); }
-.temp-mail-compose-file-input { padding: 6px 8px; font-size: 0.84rem; }
 .temp-mail-attachment-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.temp-mail-attachment-list:empty { display: none; margin-top: 0; }
 .temp-mail-attachment-items { display: flex; flex-wrap: wrap; gap: 6px; }
 .temp-mail-attachment-chip,
 .email-detail-attachment-chip {

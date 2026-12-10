@@ -1198,6 +1198,82 @@ class CloudflareTempMailProviderTests(unittest.TestCase):
         self.assertNotIn("attachments", plain_kwargs["json"])
         self.assertNotIn("timeout", plain_kwargs)
 
+    def test_parse_mime_and_send_message_support_reply_headers(self):
+        from outlook_web.services.temp_mail_provider_cf import _parse_mime_raw
+
+        raw = (
+            "From: SheerID Support <verification-help@sheerid.com>\r\n"
+            "Reply-To: =?utf-8?B?U2hlZXJJRCBTdXBwb3J0?= <reply+123@sheerid.com>\r\n"
+            "Message-ID: <msg-1@sheerid.com>\r\n"
+            "References: <root-0@sheerid.com>\r\n"
+            "\t<msg-0@sheerid.com>\r\n"
+            "Subject: Manual Review\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n"
+            "\r\n"
+            "Please reply with documents."
+        )
+        parsed = _parse_mime_raw(raw)
+        self.assertEqual(parsed["reply_to"], "reply+123@sheerid.com")
+        self.assertEqual(parsed["reply_to_email"], "reply+123@sheerid.com")
+        self.assertEqual(parsed["reply_to_name"], "SheerID Support")
+        self.assertEqual(parsed["rfc_message_id"], "<msg-1@sheerid.com>")
+        self.assertEqual(parsed["references"], "<root-0@sheerid.com> <msg-0@sheerid.com>")
+
+        # 安全回归：RFC 2047 编码显示名中伪装 <wrong@example.com> 不得劫持真实回复邮箱
+        spoofed_raw = (
+            "From: =?UTF-8?Q?Sender_=3Cfake=40evil.test=3E?= <real-from@example.com>\r\n"
+            "Reply-To: =?UTF-8?Q?Support_=3Cwrong=40example.com=3E?= <right@example.com>\r\n"
+            "Message-ID: <spoof-1@example.com>\r\n"
+            "Subject: Spoof Test\r\n"
+            "\r\n"
+            "Body"
+        )
+        spoofed_parsed = _parse_mime_raw(spoofed_raw)
+        self.assertEqual(spoofed_parsed["from_address"], "real-from@example.com")
+        self.assertEqual(spoofed_parsed["reply_to_email"], "right@example.com")
+        self.assertEqual(spoofed_parsed["reply_to_name"], "Support <wrong@example.com>")
+
+        with self.app.app_context():
+            provider = self._make_provider()
+            normalized = provider._normalize_cf_message({"id": 99, "raw": raw, "created_at": "2026-12-10T01:00:00Z"})
+            self.assertEqual(normalized["reply_to"], "reply+123@sheerid.com")
+            self.assertEqual(normalized["reply_to_email"], "reply+123@sheerid.com")
+            self.assertEqual(normalized["reply_to_name"], "SheerID Support")
+            self.assertEqual(normalized["rfc_message_id"], "<msg-1@sheerid.com>")
+            self.assertEqual(normalized["references"], "<root-0@sheerid.com> <msg-0@sheerid.com>")
+
+            spoofed_norm = provider._normalize_cf_message(
+                {"id": 100, "raw": spoofed_raw, "created_at": "2026-12-10T01:00:00Z"}
+            )
+            self.assertEqual(spoofed_norm["reply_to_email"], "right@example.com")
+            self.assertEqual(spoofed_norm["reply_to_name"], "Support <wrong@example.com>")
+
+            response = MagicMock(ok=True)
+            response.json.return_value = {"status": "ok"}
+            with patch.object(provider, "_read_request", return_value=response) as request_mock:
+                provider.send_message(
+                    self._make_mailbox("sender@cf-mail.example.com"),
+                    to_email="reply+123@sheerid.com",
+                    subject="Re: Manual Review",
+                    content="Attached.",
+                    in_reply_to="<msg-1@sheerid.com>",
+                    references="<root-0@sheerid.com> <msg-1@sheerid.com>",
+                )
+                reply_payload = request_mock.call_args.kwargs["json"]
+
+                provider.send_message(
+                    self._make_mailbox("sender@cf-mail.example.com"),
+                    to_email="target@example.com",
+                    subject="New mail",
+                    content="Plain",
+                )
+                plain_payload = request_mock.call_args.kwargs["json"]
+
+        self.assertEqual(reply_payload["in_reply_to"], "<msg-1@sheerid.com>")
+        self.assertEqual(reply_payload["references"], "<root-0@sheerid.com> <msg-1@sheerid.com>")
+        self.assertNotIn("in_reply_to", plain_payload)
+        self.assertNotIn("references", plain_payload)
+
     def test_list_sent_messages_normalizes_attachments_metadata_and_preserves_legacy(self):
         with self.app.app_context():
             provider = self._make_provider()

@@ -16,10 +16,18 @@
         let tempEmailViewMode = 'inbox';
         let tempEmailSentItems = [];
         let tempComposeAttachments = [];
+        let tempComposeReplyHeaders = null;
+        let tempComposeIsReplyDraft = false;
         const EDU_MAIL_PROVIDER_NAME = 'edumail';
         const TEMP_COMPOSE_MAX_ATTACHMENTS = 5;
         const TEMP_COMPOSE_MAX_SINGLE_BYTES = 10 * 1024 * 1024;
         const TEMP_COMPOSE_MAX_TOTAL_BYTES = 15 * 1024 * 1024;
+        const TEMP_REPLY_RFC_MSG_ID_PATTERN = "<[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*|\\[[\\x21-\\x5a\\x5e-\\x7e]+\\])>";
+        const TEMP_REPLY_RFC_MSG_ID_RE = new RegExp(`^${TEMP_REPLY_RFC_MSG_ID_PATTERN}$`);
+        const TEMP_REPLY_REFERENCES_TOKEN_RE = new RegExp(TEMP_REPLY_RFC_MSG_ID_PATTERN, 'g');
+        const TEMP_REPLY_MAX_REFERENCES = 20;
+        const TEMP_REPLY_MAX_HEADER_LEN = 980;
+        const TEMP_REPLY_MAX_QUOTE_CHARS = 8000;
         const TEMP_COMPOSE_BLOCKED_EXTENSIONS = new Set([
             '.ade', '.adp', '.app', '.asp',
             '.bas', '.bat',
@@ -106,13 +114,39 @@
             return tempComposeSendingSeq !== 0 && tempComposeSendingSeq === tempEmailComposeSeq;
         }
 
+        function updateTempComposeAttachmentTrigger() {
+            const triggerBtn = document.getElementById('tempComposeAttachBtn');
+            if (!triggerBtn) return;
+            const sending = isTempComposeSending();
+            const reachedMax = tempComposeAttachments.length >= TEMP_COMPOSE_MAX_ATTACHMENTS;
+            triggerBtn.disabled = sending || reachedMax;
+            triggerBtn.textContent = reachedMax
+                ? `📎 ${translateAppTextLocal('已达上限')} (${TEMP_COMPOSE_MAX_ATTACHMENTS}/${TEMP_COMPOSE_MAX_ATTACHMENTS})`
+                : `📎 ${translateAppTextLocal('添加附件')}`;
+        }
+
+        function triggerTempComposeAttachmentPicker() {
+            if (isTempComposeSending()) return;
+            if (tempComposeAttachments.length >= TEMP_COMPOSE_MAX_ATTACHMENTS) {
+                showToast(translateAppTextLocal('最多只能添加 5 个附件'), 'warning');
+                return;
+            }
+            const input = document.getElementById('tempComposeAttachments');
+            if (input && !input.disabled && typeof input.click === 'function') {
+                input.click();
+            }
+        }
+
         function renderTempComposeAttachmentList() {
+            updateTempComposeAttachmentTrigger();
             const listEl = document.getElementById('tempComposeAttachmentList');
             if (!listEl) return;
             if (!tempComposeAttachments.length) {
                 listEl.innerHTML = '';
+                if (listEl.style) listEl.style.display = 'none';
                 return;
             }
+            if (listEl.style) listEl.style.display = '';
             const sending = isTempComposeSending();
             const removeLabel = escapeTempHtmlAttr(translateAppTextLocal('移除附件'));
             const totalSize = tempComposeAttachments.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
@@ -128,6 +162,184 @@
                 </div>
                 <div class="temp-mail-attachment-summary">${translateAppTextLocal('已选')} ${tempComposeAttachments.length}/${TEMP_COMPOSE_MAX_ATTACHMENTS} · ${escapeHtml(formatTempAttachmentSize(totalSize))} / 15 MB</div>
             `;
+        }
+
+        function stripTempRfcComments(raw) {
+            let out = '';
+            let inQuotes = false;
+            let commentDepth = 0;
+            let escaped = false;
+            for (let i = 0; i < raw.length; i++) {
+                const ch = raw[i];
+                if (escaped) {
+                    if (commentDepth === 0) out += ch;
+                    escaped = false;
+                    continue;
+                }
+                if (ch === '\\' && (inQuotes || commentDepth > 0)) {
+                    if (commentDepth === 0) out += ch;
+                    escaped = true;
+                    continue;
+                }
+                if (commentDepth === 0 && ch === '"') {
+                    inQuotes = !inQuotes;
+                    out += ch;
+                    continue;
+                }
+                if (!inQuotes && ch === '(') {
+                    commentDepth += 1;
+                    if (commentDepth === 1) out += ' ';
+                    continue;
+                }
+                if (!inQuotes && ch === ')') {
+                    if (commentDepth === 0) return null;
+                    commentDepth -= 1;
+                    continue;
+                }
+                if (commentDepth === 0) {
+                    out += ch;
+                }
+            }
+            if (escaped || inQuotes || commentDepth !== 0) {
+                return null;
+            }
+            return out.trim();
+        }
+
+        function parseTempReplyRecipient(detail) {
+            // 优先使用后端经 RFC 5322 解析后下发的明确地址，避免前端对含注释或编码显示名的头信息误判
+            const explicitEmail = String(detail?.reply_to_email || '').trim();
+            if (explicitEmail && explicitEmail.includes('@') && !/\s/.test(explicitEmail)) {
+                return {
+                    email: explicitEmail,
+                    name: String(detail?.reply_to_name || '').trim()
+                };
+            }
+            const candidates = [
+                String(detail?.reply_to || '').trim(),
+                String(detail?.from || '').trim()
+            ];
+            for (const raw of candidates) {
+                if (!raw) continue;
+                // 支持嵌套括号、引号与反斜杠转义；语法不闭合时 fail-closed 跳过，避免误选伪造地址
+                const withoutComments = stripTempRfcComments(raw);
+                if (!withoutComments) continue;
+                const angleMatches = Array.from(withoutComments.matchAll(/<([^<>\s]+@[^<>\s]+)>/g));
+                if (angleMatches.length > 0) {
+                    const lastMatch = angleMatches[angleMatches.length - 1];
+                    const email = lastMatch[1].trim();
+                    const rawName = withoutComments.slice(0, lastMatch.index).trim().replace(/^["']|["']$/g, '').trim();
+                    return { email, name: rawName };
+                }
+                if (/^[^\s<>,"'()]+@[^\s<>,"'()]+$/.test(withoutComments)) {
+                    return { email: withoutComments, name: '' };
+                }
+            }
+            return { email: '', name: '' };
+        }
+
+        function formatTempReplySubject(subject) {
+            const cleaned = String(subject || '').trim();
+            if (!cleaned || cleaned === '无主题') return 'Re: ';
+            if (/^re:\s*/i.test(cleaned)) return cleaned;
+            return `Re: ${cleaned}`;
+        }
+
+        function extractTempPlainTextForReply(detail) {
+            const plain = String(detail?.text_content || '').trim();
+            if (plain) {
+                return plain.slice(0, TEMP_REPLY_MAX_QUOTE_CHARS);
+            }
+            const rawBody = String(detail?.body || '').trim();
+            if (!rawBody) return '';
+            if (detail?.body_type !== 'html') {
+                return rawBody.slice(0, TEMP_REPLY_MAX_QUOTE_CHARS);
+            }
+            const stripped = rawBody
+                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<br\s*\/?>/gi, '\n')
+                .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)>/gi, '\n')
+                .replace(/<[^>]+>/g, '')
+                .replace(/&nbsp;/gi, ' ')
+                .replace(/&amp;/gi, '&')
+                .replace(/&lt;/gi, '<')
+                .replace(/&gt;/gi, '>')
+                .replace(/&quot;/gi, '"')
+                .replace(/&#39;/gi, "'")
+                .replace(/\r\n?/g, '\n')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+            return stripped.slice(0, TEMP_REPLY_MAX_QUOTE_CHARS);
+        }
+
+        function buildTempReplyQuote(detail) {
+            const fromText = String(detail?.from || '').trim();
+            const dateText = String(detail?.date || '').trim();
+            const subjectText = String(detail?.subject || '').trim();
+            const bodyText = extractTempPlainTextForReply(detail);
+            const metaLines = [];
+            if (fromText) metaLines.push(`${translateAppTextLocal('发件人')}: ${fromText}`);
+            if (dateText) metaLines.push(`${translateAppTextLocal('时间')}: ${dateText}`);
+            if (subjectText) metaLines.push(`${translateAppTextLocal('主题')}: ${subjectText}`);
+            const quotedBody = bodyText
+                ? bodyText.split('\n').map(line => (line ? `> ${line}` : '>')).join('\n')
+                : '';
+            const sections = [
+                '',
+                '',
+                `-------- ${translateAppTextLocal('原始邮件')} --------`,
+                metaLines.join('\n')
+            ];
+            if (quotedBody) {
+                sections.push('', quotedBody);
+            }
+            return sections.join('\n');
+        }
+
+        function buildTempReplyHeaders(detail) {
+            const rawMsgId = String(detail?.rfc_message_id || '').trim();
+            const inReplyTo = rawMsgId.length <= TEMP_REPLY_MAX_HEADER_LEN && TEMP_REPLY_RFC_MSG_ID_RE.test(rawMsgId)
+                ? rawMsgId
+                : '';
+            const refTokens = [];
+            const seen = new Set();
+            const rawRefs = String(detail?.references || '').trim();
+            if (rawRefs) {
+                // 兼容 RFC 5322 相邻无空格 msg-id（<a@x.com><b@x.com>）
+                TEMP_REPLY_REFERENCES_TOKEN_RE.lastIndex = 0;
+                let match = null;
+                while ((match = TEMP_REPLY_REFERENCES_TOKEN_RE.exec(rawRefs)) !== null) {
+                    const token = match[0];
+                    if (token.length > TEMP_REPLY_MAX_HEADER_LEN || !TEMP_REPLY_RFC_MSG_ID_RE.test(token) || seen.has(token)) {
+                        continue;
+                    }
+                    seen.add(token);
+                    refTokens.push(token);
+                }
+            }
+            if (inReplyTo && !seen.has(inReplyTo)) {
+                refTokens.push(inReplyTo);
+            }
+            let cappedRefs = refTokens;
+            if (refTokens.length > TEMP_REPLY_MAX_REFERENCES) {
+                // 保留根消息 ID 与最新的 19 条会话节点，确保长会话不断链
+                cappedRefs = [refTokens[0], ...refTokens.slice(-(TEMP_REPLY_MAX_REFERENCES - 1))];
+            }
+            // 同时满足 RFC 5322 单行头总长 <= 980 字节：优先保留根消息与最新节点
+            while (cappedRefs.length > 1 && cappedRefs.join(' ').length > TEMP_REPLY_MAX_HEADER_LEN) {
+                if (cappedRefs.length > 2) {
+                    cappedRefs.splice(1, 1);
+                } else {
+                    cappedRefs.shift();
+                }
+            }
+            const references = cappedRefs.join(' ');
+            if (!inReplyTo && !references) return null;
+            return {
+                in_reply_to: inReplyTo,
+                references
+            };
         }
 
         function handleTempComposeAttachmentSelect(event) {
@@ -385,6 +597,7 @@
                 tempEmailFullscreenBtn: inboxMode || sentMode,
                 tempEmailVerificationBtn: inboxMode,
                 tempEmailTrustLabel: inboxMode,
+                tempEmailReplyBtn: inboxMode && currentTempMailboxSupports('send_message'),
                 tempEmailInboxDeleteBtn: inboxMode,
                 tempEmailSentDeleteBtn: sentMode && currentTempMailboxSupports('delete_sent_message')
             };
@@ -392,6 +605,10 @@
                 const element = document.getElementById(id);
                 if (element) element.style.display = visible ? '' : 'none';
             });
+            const replyBtn = document.getElementById('tempEmailReplyBtn');
+            if (replyBtn) {
+                replyBtn.disabled = !(inboxMode && currentTempMailboxSupports('send_message') && currentEmailDetail);
+            }
             const title = document.getElementById('tempEmailDetailTitle');
             if (title) {
                 title.textContent = mode === 'sent'
@@ -425,7 +642,17 @@
                 sentTab.classList.toggle('active', tempEmailViewMode === 'sent');
                 sentTab.disabled = !hasMailbox || !currentTempMailboxSupports('list_sent_messages');
             }
-            if (composeBtn) composeBtn.disabled = !hasMailbox || !currentTempMailboxSupports('send_message');
+            if (composeBtn) {
+                const canSend = hasMailbox && currentTempMailboxSupports('send_message');
+                composeBtn.disabled = !canSend;
+                composeBtn.style.display = canSend ? '' : 'none';
+            }
+            const replyBtn = document.getElementById('tempEmailReplyBtn');
+            if (replyBtn) {
+                const canReply = hasMailbox && tempEmailViewMode === 'inbox' && currentTempMailboxSupports('send_message');
+                replyBtn.style.display = canReply ? '' : 'none';
+                replyBtn.disabled = !(canReply && currentEmailDetail);
+            }
             if (refreshBtn) refreshBtn.style.display = hasMailbox && tempEmailViewMode !== 'compose' ? '' : 'none';
             if (clearSentBtn) {
                 clearSentBtn.style.display = hasMailbox && tempEmailViewMode === 'sent' && currentTempMailboxSupports('clear_sent_messages')
@@ -450,6 +677,29 @@
             loadTempEmailOptions(false, targetProvider || providerSelect?.value || '');
         }
 
+        // 静默刷新临时邮箱能力缓存，绝不触碰共享 #accountList，避免从设置页切回普通邮箱时串染列表
+        async function refreshTempEmailsCacheOnly() {
+            try {
+                const response = await fetch('/api/temp-emails');
+                const data = await response.json();
+                if (!data || !data.success || !Array.isArray(data.emails)) {
+                    return;
+                }
+                accountsCache['temp'] = data.emails;
+                const group = Array.isArray(groups) ? groups.find(g => g.name === '临时邮箱') : null;
+                if (group) {
+                    group.account_count = data.emails.length;
+                }
+                const tempPage = document.getElementById('page-temp-emails');
+                const isOnTempPage = Boolean(tempPage && tempPage.classList && !tempPage.classList.contains('page-hidden'));
+                if (isOnTempPage && currentAccount && isTempEmailGroup) {
+                    updateTempEmailViewControls();
+                }
+            } catch (_) {
+                // 静默降级，不打断用户当前页面
+            }
+        }
+
         // 加载临时邮箱列表
         async function loadTempEmails(forceRefresh = false) {
             const container = document.getElementById('accountList');
@@ -458,6 +708,9 @@
             if (!forceRefresh && accountsCache['temp']) {
                 syncTempEmailProviderSelect(accountsCache['temp']);
                 renderTempEmailList(accountsCache['temp']);
+                if (currentAccount && isTempEmailGroup) {
+                    updateTempEmailViewControls();
+                }
                 return;
             }
 
@@ -473,6 +726,9 @@
                     accountsCache['temp'] = data.emails;
                     syncTempEmailProviderSelect(data.emails, data.provider_name);
                     renderTempEmailList(data.emails);
+                    if (currentAccount && isTempEmailGroup) {
+                        updateTempEmailViewControls();
+                    }
 
                     const group = groups.find(g => g.name === '临时邮箱');
                     if (group) {
@@ -713,6 +969,8 @@
             tempEmailViewMode = 'inbox';
             tempEmailSentItems = [];
             tempComposeAttachments = [];
+            tempComposeReplyHeaders = null;
+            tempComposeIsReplyDraft = false;
             tempEmailSentRequestSeq++;
             tempEmailComposeSeq++;
 
@@ -784,6 +1042,8 @@
 
             tempEmailViewMode = normalizedMode;
             tempComposeAttachments = [];
+            tempComposeReplyHeaders = null;
+            tempComposeIsReplyDraft = false;
             tempEmailMessagesRequestSeq++;
             tempEmailDetailRequestSeq++;
             tempEmailSentRequestSeq++;
@@ -813,7 +1073,38 @@
             }
         }
 
+        function replyTempEmailMessage() {
+            if (!currentAccount || !isTempEmailGroup) {
+                showToast(translateAppTextLocal('请先选择一个临时邮箱'), 'warning');
+                return;
+            }
+            if (!currentTempMailboxSupports('send_message')) {
+                showToast(translateAppTextLocal('当前临时邮箱域名未启用发信'), 'warning');
+                return;
+            }
+            if (tempEmailViewMode !== 'inbox' || !currentEmailDetail) {
+                showToast(translateAppTextLocal('请先选择要回复的邮件'), 'warning');
+                return;
+            }
+            const recipient = parseTempReplyRecipient(currentEmailDetail);
+            const subject = formatTempReplySubject(currentEmailDetail.subject);
+            const content = buildTempReplyQuote(currentEmailDetail);
+            const replyHeaders = buildTempReplyHeaders(currentEmailDetail);
+            openTempEmailComposeWithDraft({
+                to_email: recipient.email,
+                to_name: recipient.name,
+                subject,
+                content,
+                replyHeaders,
+                isReply: true
+            });
+        }
+
         function openTempEmailCompose() {
+            return openTempEmailComposeWithDraft(null);
+        }
+
+        function openTempEmailComposeWithDraft(replyDraft = null) {
             if (!currentAccount || !isTempEmailGroup) {
                 showToast(translateAppTextLocal('请先选择一个临时邮箱'), 'warning');
                 return;
@@ -823,8 +1114,11 @@
                 return;
             }
 
+            const isReply = Boolean(replyDraft && replyDraft.isReply);
             tempEmailViewMode = 'compose';
             tempComposeAttachments = [];
+            tempComposeReplyHeaders = isReply && replyDraft.replyHeaders ? { ...replyDraft.replyHeaders } : null;
+            tempComposeIsReplyDraft = isReply;
             tempEmailMessagesRequestSeq++;
             tempEmailDetailRequestSeq++;
             tempEmailSentRequestSeq++;
@@ -832,6 +1126,10 @@
             currentEmailDetail = null;
             updateTempEmailViewControls();
             configureTempEmailDetailToolbar('compose');
+            const detailTitle = document.getElementById('tempEmailDetailTitle');
+            if (detailTitle && isReply) {
+                detailTitle.textContent = translateAppTextLocal('回复邮件');
+            }
             if (typeof showEmailDetailContainer === 'function') {
                 showEmailDetailContainer({ source: 'temp' });
             }
@@ -844,12 +1142,16 @@
 
             const list = document.getElementById('tempEmailMessageList');
             if (list) {
-                list.innerHTML = `<div class="empty-state"><span class="empty-icon">✉</span><p>${translateAppTextLocal('正在写信')}</p></div>`;
+                list.innerHTML = `<div class="empty-state"><span class="empty-icon">${isReply ? '↩' : '✉'}</span><p>${translateAppTextLocal(isReply ? '正在回复邮件' : '正在写信')}</p></div>`;
             }
             const detail = document.getElementById('tempEmailDetail');
             if (!detail) return;
+            const replyBannerHtml = tempComposeReplyHeaders && tempComposeReplyHeaders.in_reply_to
+                ? `<div class="temp-mail-compose-reply-banner" id="tempComposeReplyBanner">↩ ${translateAppTextLocal('已关联原邮件会话（将自动携带 In-Reply-To / References 线索头）')}</div>`
+                : '';
             detail.innerHTML = `
                 <form class="temp-mail-compose" onsubmit="sendTempEmailMessage(event)">
+                    ${replyBannerHtml}
                     <div class="temp-mail-compose-grid">
                         <div class="form-group">
                             <label class="form-label" for="tempComposeFrom">${translateAppTextLocal('发件邮箱')}</label>
@@ -884,12 +1186,13 @@
                         <textarea class="form-input" id="tempComposeContent" maxlength="500000" required></textarea>
                     </div>
                     <div class="form-group temp-mail-compose-attachments">
-                        <div class="temp-mail-compose-attachments-header">
-                            <label class="form-label" for="tempComposeAttachments">${translateAppTextLocal('附件')}</label>
+                        <label class="form-label">${translateAppTextLocal('附件')}</label>
+                        <input class="temp-mail-file-input-hidden" id="tempComposeAttachments" type="file" multiple onchange="handleTempComposeAttachmentSelect(event)">
+                        <div class="temp-mail-compose-attachments-bar">
+                            <button type="button" class="btn btn-sm btn-ghost temp-mail-attachment-trigger" id="tempComposeAttachBtn" onclick="triggerTempComposeAttachmentPicker()">📎 ${translateAppTextLocal('添加附件')}</button>
                             <span class="temp-mail-compose-attachments-hint">${translateAppTextLocal('最多 5 个，单文件 ≤ 10 MB，总计 ≤ 15 MB')}</span>
                         </div>
-                        <input class="form-input temp-mail-compose-file-input" id="tempComposeAttachments" type="file" multiple onchange="handleTempComposeAttachmentSelect(event)">
-                        <div class="temp-mail-attachment-list" id="tempComposeAttachmentList"></div>
+                        <div class="temp-mail-attachment-list" id="tempComposeAttachmentList" style="display:none;"></div>
                     </div>
                     <div class="temp-mail-compose-actions">
                         <button type="button" class="btn btn-ghost" onclick="switchTempEmailView('inbox')">${translateAppTextLocal('取消')}</button>
@@ -898,7 +1201,35 @@
                 </form>
             `;
             const toInput = document.getElementById('tempComposeTo');
-            if (toInput) toInput.focus();
+            const toNameInput = document.getElementById('tempComposeToName');
+            const subjectInput = document.getElementById('tempComposeSubject');
+            const formatSelect = document.getElementById('tempComposeFormat');
+            const contentInput = document.getElementById('tempComposeContent');
+            if (isReply) {
+                if (formatSelect) {
+                    // 含原文纯文本引用的回复草稿固定使用纯文本发送，防止原邮件文本标记在切 HTML 后被激活
+                    formatSelect.value = 'text';
+                    formatSelect.disabled = true;
+                }
+                if (toInput && replyDraft.to_email) toInput.value = replyDraft.to_email;
+                if (toNameInput && replyDraft.to_name) toNameInput.value = replyDraft.to_name;
+                if (subjectInput && replyDraft.subject) subjectInput.value = replyDraft.subject;
+                if (contentInput && replyDraft.content) contentInput.value = replyDraft.content;
+                if (replyDraft.to_email && contentInput) {
+                    if (typeof contentInput.focus === 'function') contentInput.focus();
+                    if (typeof contentInput.setSelectionRange === 'function') contentInput.setSelectionRange(0, 0);
+                } else if (toInput && typeof toInput.focus === 'function') {
+                    toInput.focus();
+                }
+            } else {
+                if (formatSelect) {
+                    formatSelect.disabled = false;
+                }
+                if (toInput && typeof toInput.focus === 'function') {
+                    toInput.focus();
+                }
+            }
+            updateTempComposeAttachmentTrigger();
         }
 
         async function sendTempEmailMessage(event) {
@@ -942,14 +1273,22 @@
                     return;
                 }
             }
+            const replyHeadersSnapshot = tempComposeReplyHeaders ? { ...tempComposeReplyHeaders } : null;
+            const isReplyDraftSnapshot = tempComposeIsReplyDraft;
             const payload = {
                 from_name: String(document.getElementById('tempComposeFromName')?.value || '').trim(),
                 to_email: String(document.getElementById('tempComposeTo')?.value || '').trim(),
                 to_name: String(document.getElementById('tempComposeToName')?.value || '').trim(),
                 subject: String(document.getElementById('tempComposeSubject')?.value || '').trim(),
                 content: String(document.getElementById('tempComposeContent')?.value || ''),
-                is_html: document.getElementById('tempComposeFormat')?.value === 'html'
+                is_html: isReplyDraftSnapshot ? false : document.getElementById('tempComposeFormat')?.value === 'html'
             };
+            if (replyHeadersSnapshot && replyHeadersSnapshot.in_reply_to) {
+                payload.in_reply_to = replyHeadersSnapshot.in_reply_to;
+            }
+            if (replyHeadersSnapshot && replyHeadersSnapshot.references) {
+                payload.references = replyHeadersSnapshot.references;
+            }
             tempComposeSendingSeq = composeSeq;
             if (sendButton) {
                 sendButton.disabled = true;
@@ -1017,6 +1356,8 @@
                 if (isSameComposeSession()) {
                     showToast(translateAppTextLocal('邮件已发送'), 'success');
                     tempComposeAttachments = [];
+                    tempComposeReplyHeaders = null;
+                    tempComposeIsReplyDraft = false;
                     switchTempEmailView('sent');
                 } else {
                     showToast(`${mailboxEmail}: ${translateAppTextLocal('邮件已发送')}`, 'success');
@@ -1116,6 +1457,8 @@
                         tempEmailViewMode = 'inbox';
                         tempEmailSentItems = [];
                         tempComposeAttachments = [];
+                        tempComposeReplyHeaders = null;
+                        tempComposeIsReplyDraft = false;
                         tempEmailMessagesRequestSeq++;
                         tempEmailDetailRequestSeq++;
                         tempEmailSentRequestSeq++;
@@ -1405,6 +1748,8 @@
         // 获取临时邮件详情
         async function getTempEmailDetail(messageId, index) {
             if (tempEmailViewMode !== 'inbox') return;
+            // 开始加载新邮件前清空旧详情并禁用回复按钮，防止加载中或加载失败时误回复上一封邮件
+            currentEmailDetail = null;
             document.querySelectorAll('#tempEmailMessageList .email-item').forEach((item, i) => {
                 item.classList.toggle('active', i === index);
             });
@@ -1446,6 +1791,7 @@
 
                 if (data.success) {
                     currentEmailDetail = data.email;
+                    configureTempEmailDetailToolbar('inbox');
                     renderEmailDetail(data.email, { source: 'temp' });
                 } else {
                     handleApiError(data, '加载邮件详情失败');

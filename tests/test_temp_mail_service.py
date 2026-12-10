@@ -936,3 +936,42 @@ class TempMailServiceTests(unittest.TestCase):
 
             self.assertTrue(result["success"])
             send_mock.assert_called_once()
+
+    def test_validate_reply_headers_enforces_rfc5322_and_length_bounds(self):
+        from outlook_web.services.temp_mail_service import TempMailError, _validate_reply_headers
+
+        in_reply_to, refs = _validate_reply_headers(
+            "<msg-2@example.com>",
+            "<root-0@example.com> <msg-1@example.com> <root-0@example.com>",
+        )
+        self.assertEqual(in_reply_to, "<msg-2@example.com>")
+        self.assertEqual(refs, "<root-0@example.com> <msg-1@example.com> <msg-2@example.com>")
+
+        # 仅传 in_reply_to 时自动补齐 References
+        in_reply_to2, refs2 = _validate_reply_headers("<only@example.com>", "")
+        self.assertEqual(in_reply_to2, "<only@example.com>")
+        self.assertEqual(refs2, "<only@example.com>")
+
+        # 支持 RFC 5322 域字面量（含 dtext 如 host_name 及含 > 的合法 dtext）与无空格紧邻 References ID
+        in_reply_to3, refs3 = _validate_reply_headers("<id-1@[host_name]>", "<a@example.com><b@[a>b]>")
+        self.assertEqual(in_reply_to3, "<id-1@[host_name]>")
+        self.assertEqual(refs3, "<a@example.com> <b@[a>b]> <id-1@[host_name]>")
+        in_reply_to4, refs4 = _validate_reply_headers("<id@[a>b]>", "<id@[a>b]>")
+        self.assertEqual(in_reply_to4, "<id@[a>b]>")
+        self.assertEqual(refs4, "<id@[a>b]>")
+
+        # 拒绝畸形/多 @/逗号/缺尖括号/夹杂文本/CRLF 注入/超长单 token 或超长总长
+        for bad_reply, bad_refs in [
+            ("<a@@example.com>", ""),
+            ("<a,b@example.com>", ""),
+            ("no-brackets@example.com", ""),
+            ("<ok@example.com>\r\nBcc: evil@attacker.test", ""),
+            ("<" + ("a" * 970) + "@example.com>", ""),
+            ("", "<ok@example.com> <bad@@example.com>"),
+            ("", "<a@example.com>junk<b@example.com>"),
+            ("", " ".join(f"<id-{i}@example.com>" for i in range(21))),
+            ("", " ".join(f"<{'x' * 90}-{i}@example.com>" for i in range(12))),
+        ]:
+            with self.assertRaises(TempMailError) as ctx:
+                _validate_reply_headers(bad_reply, bad_refs)
+            self.assertEqual(ctx.exception.code, "INVALID_PARAM")

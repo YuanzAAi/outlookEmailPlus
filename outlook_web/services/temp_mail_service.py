@@ -60,7 +60,17 @@ MAX_SEND_ATTACHMENT_BYTES = 10 * 1024 * 1024
 MAX_SEND_ATTACHMENTS_TOTAL_BYTES = 15 * 1024 * 1024
 MAX_SEND_ATTACHMENT_BASE64_LEN = math.ceil(MAX_SEND_ATTACHMENT_BYTES / 3) * 4
 MAX_SEND_ATTACHMENT_FILENAME_LEN = 255
+# 为 "In-Reply-To: " / "References: " 头名保留余量，严格满足 RFC 5322 单行 998 字节上限
+MAX_SINGLE_MESSAGE_ID_LEN = 980
+MAX_REFERENCES_LEN = 980
+MAX_REFERENCES_COUNT = 20
 _ATTACHMENT_CONTENT_TYPE_RE = re.compile(r"^[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+(?:\s*;[^;\r\n]+)*\Z")
+_RFC_MESSAGE_ID_PATTERN = (
+    r"<[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@"
+    r"(?:[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*|\[[\x21-\x5a\x5e-\x7e]+\])>"
+)
+_RFC_MESSAGE_ID_RE = re.compile(rf"^{_RFC_MESSAGE_ID_PATTERN}\Z")
+_RFC_REFERENCES_TOKEN_RE = re.compile(_RFC_MESSAGE_ID_PATTERN)
 
 # 对齐 Resend 官方禁止发信附件后缀清单，并补充高危可执行/脚本后缀
 BLOCKED_SEND_ATTACHMENT_EXTENSIONS = frozenset(
@@ -298,7 +308,52 @@ def _validate_send_attachments(raw_attachments: Any) -> list[dict[str, Any]]:
     return validated
 
 
-def _provider_accepts_attachments(provider: Any) -> bool:
+def _validate_reply_headers(raw_in_reply_to: Any, raw_references: Any) -> tuple[str, str]:
+    """校验并规范化可选回复线索头（In-Reply-To / References），防止邮件头注入。"""
+    in_reply_to = ""
+    if raw_in_reply_to not in (None, ""):
+        if not isinstance(raw_in_reply_to, str) or _has_control_chars(raw_in_reply_to):
+            raise TempMailError("INVALID_PARAM", "回复邮件标识（In-Reply-To）格式无效", status=400)
+        in_reply_to = raw_in_reply_to.strip()
+        if in_reply_to and (len(in_reply_to) > MAX_SINGLE_MESSAGE_ID_LEN or not _RFC_MESSAGE_ID_RE.match(in_reply_to)):
+            raise TempMailError("INVALID_PARAM", "回复邮件标识（In-Reply-To）格式无效", status=400)
+
+    ref_tokens: list[str] = []
+    seen: set[str] = set()
+    if raw_references not in (None, ""):
+        if not isinstance(raw_references, str) or _has_control_chars(raw_references):
+            raise TempMailError("INVALID_PARAM", "回复会话链路（References）格式无效", status=400)
+        trimmed_refs = raw_references.strip()
+        if len(trimmed_refs) > MAX_REFERENCES_LEN:
+            raise TempMailError("INVALID_PARAM", "回复会话链路（References）长度超出限制", status=400)
+        if trimmed_refs:
+            # RFC 5322 允许相邻 msg-id 之间省略空格（如 <a@x.com><b@x.com>），但禁止任意非空白杂项
+            cursor = 0
+            for match in _RFC_REFERENCES_TOKEN_RE.finditer(trimmed_refs):
+                if trimmed_refs[cursor : match.start()].strip():
+                    raise TempMailError("INVALID_PARAM", "回复会话链路（References）格式无效", status=400)
+                token = match.group(0)
+                if len(token) > MAX_SINGLE_MESSAGE_ID_LEN or not _RFC_MESSAGE_ID_RE.match(token):
+                    raise TempMailError("INVALID_PARAM", "回复会话链路（References）格式无效", status=400)
+                if token not in seen:
+                    seen.add(token)
+                    ref_tokens.append(token)
+                cursor = match.end()
+            if cursor == 0 or trimmed_refs[cursor:].strip():
+                raise TempMailError("INVALID_PARAM", "回复会话链路（References）格式无效", status=400)
+
+    if in_reply_to and in_reply_to not in seen:
+        ref_tokens.append(in_reply_to)
+    if len(ref_tokens) > MAX_REFERENCES_COUNT:
+        raise TempMailError("INVALID_PARAM", f"回复会话链路标识不能超过 {MAX_REFERENCES_COUNT} 个", status=400)
+
+    references = " ".join(ref_tokens)
+    if len(references) > MAX_REFERENCES_LEN:
+        raise TempMailError("INVALID_PARAM", "回复会话链路（References）长度超出限制", status=400)
+    return in_reply_to, references
+
+
+def _provider_accepts_send_kwarg(provider: Any, kwarg_name: str) -> bool:
     send_fn = getattr(provider, "send_message", None)
     if not callable(send_fn):
         return False
@@ -307,9 +362,13 @@ def _provider_accepts_attachments(provider: Any) -> bool:
     except (TypeError, ValueError):
         return True
     for param in sig.parameters.values():
-        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "attachments":
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg_name:
             return True
     return False
+
+
+def _provider_accepts_attachments(provider: Any) -> bool:
+    return _provider_accepts_send_kwarg(provider, "attachments")
 
 
 class TempMailError(Exception):
@@ -657,10 +716,10 @@ class TempMailService:
                 )
                 canonical_email = email_addr
 
-        normalized_message = {
+        normalized_message: dict[str, Any] = {
             "id": f"cf_{remote_message_id}",
             "message_id": f"cf_{remote_message_id}",
-            "raw_message_id": str(message.get("raw_message_id") or ""),
+            "raw_message_id": str(message.get("raw_message_id") or message.get("rfc_message_id") or ""),
             "from_address": str(message.get("from_address") or message.get("source") or ""),
             "subject": str(message.get("subject") or ""),
             "content": str(message.get("content") or ""),
@@ -669,6 +728,24 @@ class TempMailService:
             "created_at": str(message.get("created_at") or ""),
             "received_for": message.get("received_for") or [],
         }
+        header_from = str(message.get("sender") or message.get("header_from") or "").strip()
+        reply_to = str(message.get("reply_to") or "").strip()
+        reply_to_email = str(message.get("reply_to_email") or "").strip()
+        reply_to_name = str(message.get("reply_to_name") or "").strip()
+        rfc_message_id = str(message.get("rfc_message_id") or message.get("raw_message_id") or "").strip()
+        references = str(message.get("references") or "").strip()
+        if header_from:
+            normalized_message["header_from"] = header_from
+        if reply_to:
+            normalized_message["reply_to"] = reply_to
+        if reply_to_email:
+            normalized_message["reply_to_email"] = reply_to_email
+        if reply_to_name:
+            normalized_message["reply_to_name"] = reply_to_name
+        if rfc_message_id:
+            normalized_message["rfc_message_id"] = rfc_message_id
+        if references:
+            normalized_message["references"] = references
         saved = temp_emails_repo.save_temp_email_messages(canonical_email, [normalized_message])
         if saved != 1:
             raise TempMailError("TEMP_EMAIL_MESSAGE_SAVE_FAILED", "入站邮件保存失败", status=500)
@@ -1640,6 +1717,8 @@ class TempMailService:
         from_name: str = "",
         to_name: str = "",
         attachments: list[dict[str, Any]] | None = None,
+        in_reply_to: str = "",
+        references: str = "",
     ) -> dict[str, Any]:
         normalized_to = parseaddr(str(to_email or "").strip())[1]
         normalized_subject = str(subject or "").strip()
@@ -1653,6 +1732,7 @@ class TempMailService:
         if len(normalized_to) > 320 or len(normalized_subject) > 500 or len(normalized_content) > 500_000:
             raise TempMailError("INVALID_PARAM", "邮件字段长度超过限制", status=400)
         validated_attachments = _validate_send_attachments(attachments)
+        validated_in_reply_to, validated_references = _validate_reply_headers(in_reply_to, references)
 
         mailbox, provider = self._provider_for_capability(email_or_mailbox, "send_message")
         send_kwargs: dict[str, Any] = {
@@ -1671,6 +1751,10 @@ class TempMailService:
                     status=400,
                 )
             send_kwargs["attachments"] = validated_attachments
+        if validated_in_reply_to and _provider_accepts_send_kwarg(provider, "in_reply_to"):
+            send_kwargs["in_reply_to"] = validated_in_reply_to
+        if validated_references and _provider_accepts_send_kwarg(provider, "references"):
+            send_kwargs["references"] = validated_references
         try:
             result = provider.send_message(mailbox, **send_kwargs)
         except TempMailProviderReadError as exc:

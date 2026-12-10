@@ -402,7 +402,7 @@
                                 <button type="button" class="temp-mail-view-tab active" id="tempEmailInboxTab" onclick="switchTempEmailView('inbox')">收件箱</button>
                                 <button type="button" class="temp-mail-view-tab" id="tempEmailSentTab" onclick="switchTempEmailView('sent')">已发送</button>
                             </div>
-                            <button class="btn-icon temp-mail-compose-trigger" id="tempEmailComposeBtn" onclick="openTempEmailCompose()" title="写信" aria-label="写信">✉</button>
+                            <button class="btn-icon temp-mail-compose-trigger" id="tempEmailComposeBtn" onclick="openTempEmailCompose()" title="写信" aria-label="写信" style="display:none;">✉</button>
                             <button class="btn-icon" id="tempEmailRefreshBtn" onclick="refreshCurrentTempEmailView()" title="刷新" aria-label="刷新">↻</button>
                             <button class="btn-icon" id="tempEmailClearSentBtn" onclick="clearTempEmailSentMessages()" title="清空发件箱" aria-label="清空发件箱" style="display:none;">🧹</button>
                         </div>
@@ -426,6 +426,7 @@
                                 <span style="user-select:none;">信任此邮件</span>
                             </label>
                             <div style="flex:1;"></div>
+                            <button class="btn btn-sm btn-ghost" id="tempEmailReplyBtn" onclick="replyTempEmailMessage()" style="display:none;">↩ 回复</button>
                             <button class="btn btn-sm btn-danger" id="tempEmailInboxDeleteBtn" onclick="confirmDeleteCurrentEmail()">🗑️ 删除</button>
                             <button class="btn btn-sm btn-danger" id="tempEmailSentDeleteBtn" onclick="deleteCurrentTempEmailSentMessage()" style="display:none;">🗑️ 删除</button>
                         </div>

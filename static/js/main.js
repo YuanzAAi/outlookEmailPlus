@@ -2595,8 +2595,14 @@ ${details}
                 });
                 const data = await resp.json();
                 if (data.success) {
-                    // 同步成功后更新 CF Worker 域名只读字段
+                    // 同步成功后更新 CF Worker 域名只读字段，并静默刷新临时邮箱能力缓存（不覆盖当前页面列表）
                     updateCfWorkerReadonlyFields(data);
+                    if (typeof accountsCache === 'object' && accountsCache) {
+                        delete accountsCache['temp'];
+                    }
+                    if (typeof refreshTempEmailsCacheOnly === 'function') {
+                        refreshTempEmailsCacheOnly();
+                    }
                     const msg = data.message || `已同步 ${(data.domains || []).length} 个域名`;
                     showToast(msg, 'success');
                     if (hintEl) {

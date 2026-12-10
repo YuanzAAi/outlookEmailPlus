@@ -31,7 +31,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from typing import Any, Iterator
 
 import requests
@@ -116,6 +116,42 @@ def _safe_int(value: Any, default: int = 0) -> int:
         return default
 
 
+def _decode_mime_header(raw_value: Any) -> str:
+    text = str(raw_value or "")
+    if not text:
+        return ""
+    try:
+        from email.header import decode_header as _decode_header
+
+        parts = []
+        for part, charset in _decode_header(text):
+            if isinstance(part, bytes):
+                parts.append(part.decode(charset or "utf-8", errors="replace"))
+            else:
+                parts.append(str(part))
+        decoded = "".join(parts)
+    except Exception:
+        decoded = text
+    return " ".join(decoded.replace("\r", " ").replace("\n", " ").replace("\t", " ").split()).strip()
+
+
+def _parse_mime_mailbox(raw_header: Any) -> tuple[str, str]:
+    """先按 RFC 5322 解析地址头再仅解码显示名，避免 RFC 2047 伪装尖括号劫持回复收件人。"""
+    text = str(raw_header or "").strip()
+    if not text:
+        return "", ""
+    try:
+        candidates = getaddresses([text])
+    except Exception:
+        candidates = [parseaddr(text)]
+    for raw_name, raw_addr in candidates:
+        addr = " ".join(str(raw_addr or "").replace("\r", " ").replace("\n", " ").split()).strip()
+        if addr and "@" in addr:
+            display_name = _decode_mime_header(raw_name)
+            return display_name, addr
+    return "", ""
+
+
 def _parse_mime_raw(raw_mime: str) -> dict[str, Any]:
     """
     使用 Python 标准库解析 CF Worker 返回的原始 MIME 字符串。
@@ -123,9 +159,15 @@ def _parse_mime_raw(raw_mime: str) -> dict[str, Any]:
     返回包含以下键的字典：
     - subject       : str
     - from_address  : str
+    - from_name     : str
     - content       : str  （纯文本正文）
     - html_content  : str  （HTML 正文，可能为空）
     - has_html      : bool
+    - reply_to      : str  （Reply-To 原始规范地址，可能为空）
+    - reply_to_email: str  （RFC 解析后的纯回复邮箱地址，可能为空）
+    - reply_to_name : str  （仅解码显示名后的回复收件人名称，可能为空）
+    - rfc_message_id: str  （Message-ID 头，可能为空）
+    - references    : str  （References 头，可能为空）
     """
     try:
         msg = _email_lib.message_from_string(raw_mime, policy=_email_lib.policy.compat32)
@@ -133,29 +175,29 @@ def _parse_mime_raw(raw_mime: str) -> dict[str, Any]:
         return {
             "subject": "",
             "from_address": "",
+            "from_name": "",
             "content": raw_mime,
             "html_content": "",
             "has_html": False,
+            "reply_to": "",
+            "reply_to_email": "",
+            "reply_to_name": "",
+            "rfc_message_id": "",
+            "references": "",
         }
 
     # subject
-    raw_subject = msg.get("Subject", "") or ""
-    try:
-        from email.header import decode_header as _decode_header
+    subject = _decode_mime_header(msg.get("Subject", "") or "")
 
-        decoded_parts = _decode_header(raw_subject)
-        subject_parts = []
-        for part, charset in decoded_parts:
-            if isinstance(part, bytes):
-                subject_parts.append(part.decode(charset or "utf-8", errors="replace"))
-            else:
-                subject_parts.append(str(part))
-        subject = "".join(subject_parts)
-    except Exception:
-        subject = raw_subject
-
-    # from_address
-    from_address = str(msg.get("From", "") or "").strip()
+    # from_address / reply metadata：先解析真实邮箱，再仅解码显示名
+    raw_from_header = str(msg.get("From", "") or "").strip()
+    from_name, from_email = _parse_mime_mailbox(raw_from_header)
+    from_address = from_email or raw_from_header
+    raw_reply_to_header = str(msg.get("Reply-To", "") or "").strip()
+    reply_to_name, reply_to_email = _parse_mime_mailbox(raw_reply_to_header)
+    reply_to = reply_to_email
+    rfc_message_id = " ".join(str(msg.get("Message-ID", "") or msg.get("Message-Id", "") or "").split()).strip()
+    references = " ".join(str(msg.get("References", "") or "").split()).strip()
 
     # body parts
     plain_parts: list[str] = []
@@ -199,9 +241,15 @@ def _parse_mime_raw(raw_mime: str) -> dict[str, Any]:
     return {
         "subject": subject,
         "from_address": from_address,
+        "from_name": from_name,
         "content": content,
         "html_content": html_content,
         "has_html": has_html,
+        "reply_to": reply_to,
+        "reply_to_email": reply_to_email,
+        "reply_to_name": reply_to_name,
+        "rfc_message_id": rfc_message_id,
+        "references": references,
     }
 
 
@@ -1087,7 +1135,10 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             }
 
         parsed_sender_raw = str(cf_msg.get("sender") or cf_msg.get("from_address") or "").strip()
-        parsed_sender = parseaddr(parsed_sender_raw)[1] or parsed_sender_raw
+        parsed_sender_name, parsed_sender_addr = _parse_mime_mailbox(parsed_sender_raw)
+        explicit_from_email = str(cf_msg.get("from_email") or "").strip()
+        explicit_from_name = str(cf_msg.get("from_name") or "").strip()
+        parsed_sender = explicit_from_email or parsed_sender_addr or parsed_sender_raw
         parsed_content = str(cf_msg.get("text") or cf_msg.get("content") or "")
         parsed_html = str(cf_msg.get("html") or cf_msg.get("html_content") or "")
 
@@ -1097,10 +1148,32 @@ class CloudflareTempMailProvider(TempMailProviderBase):
         # subject 优先从 MIME 中取，其次从顶层字段取（部分 CF 版本可能有）
         subject = (str(cf_msg.get("subject") or "") or parsed.get("subject") or "").strip()
 
-        # message_id 字段（RFC 822 Message-ID），用于去重
-        cf_message_id_header = str(cf_msg.get("message_id") or "")
+        # message_id 字段（RFC 822 Message-ID），用于去重及标准回复线索头
+        cf_message_id_header = str(
+            cf_msg.get("rfc_message_id") or cf_msg.get("message_id") or parsed.get("rfc_message_id") or ""
+        ).strip()
+        reply_to_email = str(cf_msg.get("reply_to_email") or "").strip()
+        reply_to_name = str(cf_msg.get("reply_to_name") or "").strip()
+        if not reply_to_email:
+            raw_reply_to = str(cf_msg.get("reply_to") or "").strip()
+            if raw_reply_to:
+                reply_to_name, reply_to_email = _parse_mime_mailbox(raw_reply_to)
+            elif parsed.get("reply_to_email"):
+                reply_to_email = str(parsed.get("reply_to_email") or "").strip()
+                reply_to_name = str(parsed.get("reply_to_name") or "").strip()
+            elif explicit_from_email:
+                reply_to_email = explicit_from_email
+                reply_to_name = explicit_from_name
+            elif parsed_sender_addr:
+                reply_to_email = parsed_sender_addr
+                reply_to_name = parsed_sender_name
+            elif parsed.get("from_address") and "@" in str(parsed.get("from_address")):
+                reply_to_email = str(parsed.get("from_address") or "").strip()
+                reply_to_name = str(parsed.get("from_name") or "").strip()
+        references = str(cf_msg.get("references") or parsed.get("references") or "").strip()
+        header_from = (parsed_sender_raw or parsed.get("from_address") or "").strip()
 
-        return {
+        normalized: dict[str, Any] = {
             "id": message_id,  # 供 save_temp_email_messages 的 msg.get("id") 使用
             "message_id": message_id,  # 冗余，方便直接读取
             "from_address": from_address,
@@ -1113,6 +1186,18 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             "created_at": created_at_str,
             "raw_message_id": cf_message_id_header,
         }
+        if header_from:
+            normalized["header_from"] = header_from
+        if reply_to_email:
+            normalized["reply_to_email"] = reply_to_email
+            normalized["reply_to"] = reply_to_email
+        if reply_to_name:
+            normalized["reply_to_name"] = reply_to_name
+        if cf_message_id_header:
+            normalized["rfc_message_id"] = cf_message_id_header
+        if references:
+            normalized["references"] = references
+        return normalized
 
     def get_message_detail(self, mailbox: dict[str, Any] | str, message_id: str) -> dict[str, Any] | None:
         """
@@ -1234,6 +1319,8 @@ class CloudflareTempMailProvider(TempMailProviderBase):
         from_name: str = "",
         to_name: str = "",
         attachments: list[dict[str, Any]] | None = None,
+        in_reply_to: str = "",
+        references: str = "",
     ) -> dict[str, Any]:
         email_addr = self._coerce_email(mailbox)
         if not self.get_capabilities(mailbox).get("send_message"):
@@ -1251,6 +1338,10 @@ class CloudflareTempMailProvider(TempMailProviderBase):
             "content": str(content or ""),
             "is_html": bool(is_html),
         }
+        if str(in_reply_to or "").strip():
+            payload["in_reply_to"] = str(in_reply_to).strip()
+        if str(references or "").strip():
+            payload["references"] = str(references).strip()
         request_kwargs: dict[str, Any] = {
             "headers": self._admin_headers(),
             "json": payload,
