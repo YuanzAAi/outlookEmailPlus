@@ -28,6 +28,43 @@
             return normalized || 'imap';
         }
 
+        // 将邮件列表首页结果写入缓存并渲染；onlyIfCurrent 时仅当该账号的该文件夹正在展示才渲染（供轮询复用）
+        function applyEmailListResult(email, folder, data, { onlyIfCurrent = false } = {}) {
+            const sortedEmails = sortEmailsByNewestFirst(data.emails || []);
+            const method = resolveMailboxMethodKey(data.method);
+            if (typeof syncAccountSummaryToAccountCache === 'function' && data.account_summary) {
+                syncAccountSummaryToAccountCache(email, data.account_summary);
+            }
+            emailListCache[`${email}_${folder}`] = {
+                emails: sortedEmails,
+                has_more: data.has_more,
+                skip: 0,
+                method
+            };
+            if (onlyIfCurrent && (currentAccount !== email || currentFolder !== folder || isTempEmailGroup)) {
+                return false;
+            }
+            // 已翻页或正在加载更多时不重置为首页，避免丢失已加载的分页
+            if (onlyIfCurrent && (currentSkip > 0 || isLoadingMore)) {
+                return false;
+            }
+
+            currentEmails = sortedEmails;
+            currentMethod = method;
+            hasMoreEmails = data.has_more;
+            currentSkip = 0;
+
+            // 显示使用的方法和邮件数量
+            const methodTag = document.getElementById('methodTag');
+            methodTag.textContent = data.method;
+            methodTag.style.display = 'inline';
+
+            document.getElementById('emailCount').textContent = `(${currentEmails.length})`;
+
+            renderEmailList(currentEmails);
+            return true;
+        }
+
         // 加载邮件列表
         async function loadEmails(email, forceRefresh = false) {
             const container = document.getElementById('emailList');
@@ -38,6 +75,7 @@
 
             // 检查缓存
             const cacheKey = `${email}_${currentFolder}`;
+            const requestFolder = currentFolder;
             if (!forceRefresh && emailListCache[cacheKey]) {
                 const cache = emailListCache[cacheKey];
                 currentEmails = sortEmailsByNewestFirst(cache.emails || []);
@@ -80,30 +118,7 @@
                 const data = await response.json();
 
                 if (data.success) {
-                    const sortedEmails = sortEmailsByNewestFirst(data.emails || []);
-                    currentEmails = sortedEmails;
-                    currentMethod = resolveMailboxMethodKey(data.method);
-                    hasMoreEmails = data.has_more;
-                    if (typeof syncAccountSummaryToAccountCache === 'function' && data.account_summary) {
-                        syncAccountSummaryToAccountCache(email, data.account_summary);
-                    }
-
-                    // 保存到缓存
-                    emailListCache[cacheKey] = {
-                        emails: currentEmails,
-                        has_more: hasMoreEmails,
-                        skip: currentSkip,
-                        method: currentMethod
-                    };
-
-                    // 显示使用的方法和邮件数量
-                    const methodTag = document.getElementById('methodTag');
-                    methodTag.textContent = data.method;
-                    methodTag.style.display = 'inline';
-
-                    document.getElementById('emailCount').textContent = `(${currentEmails.length})`;
-
-                    renderEmailList(currentEmails);
+                    applyEmailListResult(email, requestFolder, data);
                 } else {
                     // 显示详细的多方法失败弹框
                     if (data.details) {
@@ -908,6 +923,8 @@
                     // 如果是 HTML 邮件，创建新的 iframe
                     const newIframe = document.createElement('iframe');
                     newIframe.id = 'fullscreenEmailBodyFrame';
+                    // 与正文 iframe 一致禁用脚本；保留同源以便自适应高度，允许链接在新窗口打开
+                    newIframe.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
                     newIframe.style.width = '100%';
                     newIframe.style.border = 'none';
                     newIframe.style.backgroundColor = '#ffffff';

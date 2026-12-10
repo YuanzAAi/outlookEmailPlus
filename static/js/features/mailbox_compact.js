@@ -473,6 +473,14 @@
                     }
                     // 标准模式：引擎已自动处理验证码提取+复制
                 },
+                onInboxUpdate: function(email, inboxData) {
+                    var view = typeof mailboxViewMode !== 'undefined' ? mailboxViewMode : '';
+                    if (view === 'compact' || !inboxData || !inboxData.success) return;
+                    // 标准模式：复用轮询已拉到的收件箱数据更新列表，无需再次请求
+                    if (typeof applyEmailListResult === 'function') {
+                        applyEmailListResult(email, 'inbox', inboxData, { onlyIfCurrent: true });
+                    }
+                },
                 onAccountCheck: function(email) {
                     var accounts = typeof getCompactVisibleAccounts === 'function' ? getCompactVisibleAccounts() : [];
                     if (!accounts.some(function(a) { return a.email === email; })) return false;

@@ -229,6 +229,10 @@ def fetch_emails_for_channel(
                 proxy_url=proxy_url,
             )
         if not graph_result.get("success"):
+            if graph_access_token and graph_result.get("auth_expired"):
+                graph_service.invalidate_cached_access_token(
+                    str(account.get("client_id") or ""), str(account.get("refresh_token") or "")
+                )
             return {
                 "success": False,
                 "auth_expired": bool(graph_result.get("auth_expired")),

@@ -356,7 +356,7 @@ def _fetch_new_emails_imap(account: dict, since: str, folder: str = "inbox") -> 
 def _fetch_new_emails_graph(account: dict, since: str, folder: str = "inbox") -> List[dict]:
     """通过 Microsoft Graph API 获取 received_at > since 的邮件，最多返回 50 封。"""
     from outlook_web.security.crypto import decrypt_data
-    from outlook_web.services.graph import build_proxies, get_access_token_graph
+    from outlook_web.services.graph import build_proxies, get_access_token_graph, invalidate_cached_access_token
 
     client_id = account.get("client_id", "")
     refresh_token_raw = account.get("refresh_token", "")
@@ -383,6 +383,8 @@ def _fetch_new_emails_graph(account: dict, since: str, folder: str = "inbox") ->
     try:
         resp = requests.get(url, headers=headers, params=params, timeout=15, proxies=proxies)
         if not resp.ok:
+            if resp.status_code == 401:
+                invalidate_cached_access_token(client_id, refresh_token)
             return []
         data = resp.json()
         for item in data.get("value", []):

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import re
-from typing import Any, Dict, List, Optional
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -26,6 +29,69 @@ def build_proxies(proxy_url: str) -> Optional[Dict[str, str]]:
     if not proxy_url:
         return None
     return {"http": proxy_url, "https": proxy_url}
+
+
+# 读信路径的 access token 进程内缓存：有效期内复用，避免每次请求都向微软兑换 refresh_token。
+# 仅缓存 token 字符串与 scope，条数有上限，过期即清，不落盘。
+_TOKEN_CACHE_MAX_ENTRIES = 256
+_TOKEN_CACHE_EXPIRY_MARGIN_SECONDS = 300
+_token_cache: Dict[str, Tuple[float, str, str]] = {}
+_token_cache_lock = threading.Lock()
+
+
+def _token_cache_key(client_id: str, refresh_token: str) -> str:
+    raw = f"{client_id or ''}:{refresh_token or ''}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _get_cached_access_token(client_id: str, refresh_token: str) -> Optional[Tuple[str, str]]:
+    key = _token_cache_key(client_id, refresh_token)
+    with _token_cache_lock:
+        entry = _token_cache.get(key)
+        if not entry:
+            return None
+        expires_at, access_token, scope = entry
+        if expires_at <= time.monotonic():
+            _token_cache.pop(key, None)
+            return None
+        return access_token, scope
+
+
+def _store_cached_access_token(
+    client_id: str,
+    refresh_tokens: List[str],
+    access_token: str,
+    scope: str,
+    expires_in: Any,
+) -> None:
+    try:
+        ttl = int(expires_in) - _TOKEN_CACHE_EXPIRY_MARGIN_SECONDS
+    except (TypeError, ValueError):
+        return
+    if ttl <= 0 or not access_token:
+        return
+    now = time.monotonic()
+    with _token_cache_lock:
+        for key in [k for k, entry in _token_cache.items() if entry[0] <= now]:
+            _token_cache.pop(key, None)
+        # 刷新令牌可能轮换：同时按旧/新 refresh_token 登记，调用方落库新令牌后仍能命中
+        for refresh_token in refresh_tokens:
+            if not refresh_token:
+                continue
+            while len(_token_cache) >= _TOKEN_CACHE_MAX_ENTRIES:
+                _token_cache.pop(next(iter(_token_cache)))
+            _token_cache[_token_cache_key(client_id, refresh_token)] = (now + ttl, access_token, scope)
+
+
+def invalidate_cached_access_token(client_id: str, refresh_token: str) -> None:
+    """Graph 返回 401 时清除缓存，下次请求重新兑换 token。"""
+    with _token_cache_lock:
+        entry = _token_cache.pop(_token_cache_key(client_id, refresh_token), None)
+        if not entry:
+            return
+        # 同一 access token 可能以旧/新 refresh_token 两个键登记，一并清除
+        for key in [k for k, cached in _token_cache.items() if cached[1] == entry[1]]:
+            _token_cache.pop(key, None)
 
 
 def build_token_url(tenant: str | None = None) -> str:
@@ -70,6 +136,16 @@ def get_access_token_graph_result(
     timeout: int = 30,
 ) -> Dict[str, Any]:
     """获取 Graph API access_token（包含错误详情）"""
+    cached = _get_cached_access_token(client_id, refresh_token)
+    if cached:
+        # 命中缓存时没有发生令牌兑换，因此不返回新的 refresh_token，调用方无需落库
+        return {
+            "success": True,
+            "access_token": cached[0],
+            "refresh_token": None,
+            "new_refresh_token": None,
+            "scope": cached[1],
+        }
     try:
         proxies = build_proxies(proxy_url)
         http = session or requests
@@ -128,6 +204,13 @@ def get_access_token_graph_result(
 
         # 根据 Microsoft Learn 文档：refresh token 可能会在每次使用时"自我替换"，应保存新的 refresh_token（如有）。
         new_refresh_token = payload.get("refresh_token")
+        _store_cached_access_token(
+            client_id,
+            [refresh_token, new_refresh_token],
+            access_token,
+            str(payload.get("scope", "")),
+            payload.get("expires_in"),
+        )
         return {
             "success": True,
             "access_token": access_token,
@@ -216,6 +299,8 @@ def get_emails_graph(
         res = requests.get(url, headers=headers, params=params, timeout=30, proxies=proxies)
 
         if res.status_code != 200:
+            if res.status_code == GRAPH_AUTH_EXPIRED_STATUS:
+                invalidate_cached_access_token(client_id, refresh_token)
             details = get_response_details(res)
             return {
                 "success": False,
@@ -347,6 +432,8 @@ def get_email_detail_graph(
         res = requests.get(url, headers=headers, params=params, timeout=30, proxies=proxies)
 
         if res.status_code != 200:
+            if res.status_code == GRAPH_AUTH_EXPIRED_STATUS:
+                invalidate_cached_access_token(client_id, refresh_token)
             return None
 
         return res.json()
@@ -375,6 +462,8 @@ def get_email_raw_graph(
         res = requests.get(url, headers=headers, timeout=30, proxies=proxies)
 
         if res.status_code != 200:
+            if res.status_code == GRAPH_AUTH_EXPIRED_STATUS:
+                invalidate_cached_access_token(client_id, refresh_token)
             return None
 
         res.encoding = res.encoding or "utf-8"
@@ -523,12 +612,16 @@ def delete_emails_graph(
                     if res.get("status") in [200, 204]:
                         success_count += 1
                     else:
+                        if res.get("status") == GRAPH_AUTH_EXPIRED_STATUS:
+                            invalidate_cached_access_token(client_id, refresh_token)
                         failed_count += 1
                         try:
                             errors.append(f"Msg ID: {batch[int(res['id'])]}, Status: {res.get('status')}")
                         except Exception:
                             errors.append(f"Status: {res.get('status')}")
             else:
+                if response.status_code == GRAPH_AUTH_EXPIRED_STATUS:
+                    invalidate_cached_access_token(client_id, refresh_token)
                 failed_count += len(batch)
                 errors.append(f"Batch request failed: {response.text}")
         except Exception as e:

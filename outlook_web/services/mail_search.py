@@ -687,6 +687,8 @@ def _scan_graph_account(
                 session=http_session,
                 timeout=GRAPH_REQUEST_TIMEOUT_SECONDS,
             )
+        if graph_result.get("auth_expired"):
+            graph_service.invalidate_cached_access_token(account.get("client_id") or "", account.get("refresh_token") or "")
         transport = {
             "success": bool(graph_result.get("success")),
             "emails": graph_result.get("emails") or [],

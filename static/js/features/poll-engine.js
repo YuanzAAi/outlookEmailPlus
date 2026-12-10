@@ -27,6 +27,7 @@
             onPollStop:    null,   // function(email)
             onPollTick:    null,   // function(email, remainingCount)
             onNewEmail:    null,   // function(email, summary)
+            onInboxUpdate: null,   // function(email, inboxData) 发现新邮件时复用本轮收件箱结果刷新列表
             onAccountCheck: null   // function(email) → boolean, 检查账号是否还存在
         };
 
@@ -37,6 +38,7 @@
             if (callbacks.onPollTick)    _pollUICallbacks.onPollTick    = callbacks.onPollTick;
             if (callbacks.onNewEmail)    _pollUICallbacks.onNewEmail    = callbacks.onNewEmail;
             if (callbacks.onAccountCheck) _pollUICallbacks.onAccountCheck = callbacks.onAccountCheck;
+            if (callbacks.onInboxUpdate) _pollUICallbacks.onInboxUpdate = callbacks.onInboxUpdate;
         }
 
         // ── 内部辅助函数 ────────────────────────────────────────────
@@ -141,9 +143,9 @@
 
             state.isPolling = true;
 
+            // 新邮件只会出现在收件箱，不再额外请求已发送，减少对邮箱服务商的请求
             Promise.allSettled([
-                fetch('/api/emails/' + encodeURIComponent(email) + '?folder=inbox'),
-                fetch('/api/emails/' + encodeURIComponent(email) + '?folder=sentitems')
+                fetch('/api/emails/' + encodeURIComponent(email) + '?folder=inbox')
             ]).then(function(results) {
                 if (!pollMap.has(email)) { state.isPolling = false; return; }
 
@@ -197,6 +199,10 @@
                     if (!hasNew) {
                         state.isPolling = false;
                         return;
+                    }
+
+                    if (_pollUICallbacks.onInboxUpdate && dataArray[0]) {
+                        _pollUICallbacks.onInboxUpdate(email, dataArray[0]);
                     }
 
                     fetch('/api/emails/' + encodeURIComponent(email) + '/verification?field=code')
@@ -260,8 +266,7 @@
             }
 
             Promise.allSettled([
-                fetch('/api/emails/' + encodeURIComponent(email) + '?folder=inbox'),
-                fetch('/api/emails/' + encodeURIComponent(email) + '?folder=sentitems')
+                fetch('/api/emails/' + encodeURIComponent(email) + '?folder=inbox')
             ]).then(function(results) {
                 results.forEach(function(r) {
                     if (r.status === 'fulfilled' && r.value && r.value.ok) {

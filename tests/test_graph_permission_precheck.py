@@ -66,6 +66,12 @@ def _make_aadsts9002313_response():
 class TestGraphPermissionPrecheck(unittest.TestCase):
     """Graph API 权限预检测试"""
 
+    def setUp(self):
+        # access token 为进程内缓存，各用例使用相同的 client_id/refresh_token，需隔离
+        from outlook_web.services import graph as graph_service
+
+        graph_service._token_cache.clear()
+
     # ------------------------------------------------------------------
     # has_mail_read_permission 工具函数测试
     # ------------------------------------------------------------------
@@ -127,6 +133,37 @@ class TestGraphPermissionPrecheck(unittest.TestCase):
         result = get_access_token_graph_result("cid", "rt", proxy_url=None)
         self.assertFalse(result.get("success"))
         self.assertIsNone(result.get("scope"))
+
+    @patch("outlook_web.services.graph.requests.post")
+    def test_access_token_is_reused_after_refresh_token_rotation(self, mock_post):
+        """有效期内复用 access token：按轮换后的 refresh_token 也能命中，且不再要求落库新令牌"""
+        from outlook_web.services.graph import get_access_token_graph_result
+
+        mock_post.return_value = _make_graph_token_response("at-1", scope="Mail.Read", refresh_token="rt-2")
+
+        first = get_access_token_graph_result("cid", "rt-1", proxy_url=None)
+        second = get_access_token_graph_result("cid", "rt-2", proxy_url=None)
+
+        self.assertEqual(first.get("new_refresh_token"), "rt-2")
+        self.assertTrue(second.get("success"))
+        self.assertEqual(second.get("access_token"), "at-1")
+        self.assertIsNone(second.get("new_refresh_token"))
+        self.assertEqual(mock_post.call_count, 1)
+
+    @patch("outlook_web.services.graph.requests.get")
+    @patch("outlook_web.services.graph.requests.post")
+    def test_graph_401_invalidates_cached_access_token(self, mock_post, mock_get):
+        """Graph 返回 401 后清除缓存（含轮换后的别名键），下次请求重新兑换 token"""
+        from outlook_web.services.graph import get_access_token_graph_result, get_emails_graph
+
+        mock_post.return_value = _make_graph_token_response("at-1", scope="Mail.Read", refresh_token="rt-2")
+        mock_get.return_value = _make_error_response(401)
+
+        result = get_emails_graph("cid", "rt", proxy_url=None)
+        self.assertTrue(result.get("auth_expired"))
+
+        get_access_token_graph_result("cid", "rt-2", proxy_url=None)
+        self.assertEqual(mock_post.call_count, 2)
 
     @patch("outlook_web.services.graph.requests.post")
     def test_aadsts90023_retries_with_named_graph_scope(self, mock_post):
