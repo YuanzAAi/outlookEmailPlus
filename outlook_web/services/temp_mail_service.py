@@ -895,21 +895,10 @@ class TempMailService:
                 return False
             self._send_mail_domains_refresh_running = True
 
-        app = None
-        try:
-            from flask import current_app
-
-            app = current_app._get_current_object()
-        except RuntimeError:
-            app = None
-
         def _worker() -> None:
             try:
-                if app is not None:
-                    with app.app_context():
-                        refresher(force=False)
-                else:
-                    refresher(force=False)
+                # services 层禁止依赖 flask；settings_repo 在无 Flask 上下文时自动回退独立 SQLite 连接
+                refresher(force=False)
             except Exception as exc:
                 logger.debug("[temp_mail] async send_mail_domains refresh failed err=%s", exc)
             finally:
