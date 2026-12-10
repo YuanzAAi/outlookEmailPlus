@@ -521,7 +521,11 @@ def create_new_container(
         }
 
         logger.info(f"创建新容器: {new_name}")
-        logger.debug(f"容器创建参数: {create_kwargs}")
+        # 创建参数含完整环境变量（SECRET_KEY 等），日志只记录不含敏感值的字段
+        logger.debug(
+            "容器创建参数: %s",
+            {key: value for key, value in create_kwargs.items() if key not in ("environment", "env")},
+        )
 
         # 创建容器（但不启动）
         new_container = client.containers.create(**create_kwargs)

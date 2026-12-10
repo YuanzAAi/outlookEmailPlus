@@ -343,7 +343,7 @@ def find_external_api_key_by_plaintext(provided_key: str) -> dict[str, Any] | No
 
     for row in rows:
         plain = _decrypt_api_key(row["api_key_encrypted"] or "")
-        if plain and secrets.compare_digest(plain, provided):
+        if plain and secrets.compare_digest(plain.encode("utf-8"), str(provided).encode("utf-8")):
             return _serialize_row(row)
     return None
 

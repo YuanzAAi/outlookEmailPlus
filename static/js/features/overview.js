@@ -250,7 +250,7 @@ function renderOverviewSummary(data) {
                 badge: '任务',
                 hoverNote: '当最近耗时和失败数一起抬升时，通常意味着刷新链路已经开始变脆。',
                 body: `
-                    <div class="ov-kv"><span>${esc(ovT('最近启动'))}</span><strong>${formatTime(refresh.last_run_at)}</strong></div>
+                    <div class="ov-kv"><span>${esc(ovT('最近启动'))}</span><strong>${esc(formatTime(refresh.last_run_at))}</strong></div>
                     <div class="ov-kv"><span>${esc(ovT('最近成功数'))}</span><strong>${formatNumber(refresh.last_success_count || 0)}</strong></div>
                     <div class="ov-kv"><span>${esc(ovT('最近失败数'))}</span><strong>${formatNumber(refresh.last_fail_count || 0)}</strong></div>
                     <div class="ov-kv"><span>${esc(ovT('最近耗时'))}</span><strong>${formatDurationSeconds(refresh.last_duration_s || 0)}</strong></div>

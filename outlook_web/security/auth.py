@@ -206,7 +206,7 @@ def api_key_required(f):
 
         configured_key = settings_repo.get_external_api_key()
         any_enabled_multi_key_configured = external_api_keys_repo.has_any_external_api_key_configured(enabled_only=True)
-        if configured_key and secrets.compare_digest(str(provided_key), str(configured_key)):
+        if configured_key and secrets.compare_digest(str(provided_key).encode("utf-8"), str(configured_key).encode("utf-8")):
             g.external_api_consumer = {
                 "id": "legacy-settings",
                 "consumer_key": "legacy:settings.external_api_key",

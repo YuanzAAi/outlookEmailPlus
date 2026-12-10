@@ -2285,7 +2285,10 @@ def api_export_all_accounts() -> Any:
     return Response(
         content,
         mimetype="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}",
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -2352,7 +2355,10 @@ def api_export_selected_accounts() -> Any:
     return Response(
         content,
         mimetype="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}",
+            "Cache-Control": "no-store",
+        },
     )
 
 

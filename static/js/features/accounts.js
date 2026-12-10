@@ -178,7 +178,6 @@
                 if (fallbackGroup) fallbackGroup.style.display = '';
                 input.placeholder = translateAppTextLocal('支持混合格式，每行一个账号...\nOutlook: 邮箱----密码----client_id----refresh_token\nIMAP: 邮箱----授权码----provider\n或: 邮箱----密码（自动识别类型）\n临时邮箱: 仅邮箱地址');
                 hint.textContent = translateAppTextLocal('智能识别模式：自动按每行格式和邮箱域名判断类型，自动分组');
-                if (getTokenBtn) getTokenBtn.style.display = 'none';
                 if (importGroupSelect) {
                     importGroupSelect.disabled = true;
                     const savedHTML = importGroupSelect.innerHTML;

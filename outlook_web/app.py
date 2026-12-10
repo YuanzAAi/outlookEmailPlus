@@ -9,7 +9,7 @@ _APP_INSTANCE = None
 
 
 def _compute_static_assets_digest(static_folder: Optional[str]) -> str:
-    digest = hashlib.sha1()
+    digest = hashlib.sha256()
     if static_folder and os.path.isdir(static_folder):
         for root, dirs, files in os.walk(static_folder):
             dirs.sort()

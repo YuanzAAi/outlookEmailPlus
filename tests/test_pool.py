@@ -68,9 +68,11 @@ class PoolRepositoryTests(unittest.TestCase):
     def test_claim_and_release(self):
         conn = self.create_conn()
         try:
-            account_id = self._make_account(conn)
+            self._make_account(conn)
             result = self.pool_repo.claim_atomic(conn, caller_id="reg_bot", task_id="task_002", lease_seconds=60)
             self.assertIsNotNone(result)
+            # 共享库中可能领到其他用例留下的可用账号，按实际领取的账号释放
+            account_id = result["id"]
 
             self.pool_repo.release(
                 conn,

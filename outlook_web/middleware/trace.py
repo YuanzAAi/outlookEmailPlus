@@ -10,6 +10,7 @@ Trace ID 中间件
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from flask import g, request
@@ -22,11 +23,9 @@ def ensure_trace_id():
     """为每个请求生成/透传 trace_id，便于前后端统一追踪"""
     g.request_started_at = time.monotonic()
     incoming = request.headers.get("X-Trace-Id") or request.headers.get("X-Request-Id")
-    if incoming:
-        incoming = incoming.strip()
-        g.trace_id = incoming[:64]
-    else:
-        g.trace_id = generate_trace_id()
+    # 透传值会回显到错误页与日志，只保留安全字符
+    incoming = re.sub(r"[^A-Za-z0-9._:-]", "", incoming or "")[:64]
+    g.trace_id = incoming or generate_trace_id()
 
 
 def attach_trace_id_and_normalize_errors(response):
