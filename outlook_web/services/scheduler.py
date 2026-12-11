@@ -183,7 +183,7 @@ def _configure_probe_poll_job(scheduler, app) -> None:
 
 
 def _configure_temp_mail_address_sync_job(scheduler, app) -> None:
-    """只同步 CF 临时邮箱地址元数据，并保持远端 HTTP 连接热状态。"""
+    """只同步 CF 临时邮箱地址元数据与星标清理保护名单，并保持远端 HTTP 连接热状态。"""
     try:
         interval = int(str(os.getenv("TEMP_MAIL_ADDRESS_SYNC_INTERVAL", "30")).strip() or "30")
     except (TypeError, ValueError):
@@ -200,7 +200,9 @@ def _configure_temp_mail_address_sync_job(scheduler, app) -> None:
             with app.app_context():
                 from outlook_web.services.temp_mail_service import get_temp_mail_service
 
-                get_temp_mail_service().sync_remote_mailboxes(force=True)
+                service = get_temp_mail_service()
+                service.sync_remote_mailboxes(force=True)
+                service.sync_cleanup_protection()
         except Exception:
             pass
 

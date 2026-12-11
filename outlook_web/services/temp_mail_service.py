@@ -475,6 +475,8 @@ class TempMailService:
         self._send_mail_domains_refresh_guard = threading.Lock()
         self._send_mail_domains_refresh_running = False
         self._send_mail_domains_refresh_thread: threading.Thread | None = None
+        self._cleanup_protection_synced: tuple[str, ...] | None = None
+        self._cleanup_protection_last_error = ""
 
     def _provider_error(self, exc: TempMailProviderFactoryError, *, purpose: str) -> TempMailError:
         if purpose == "options":
@@ -1003,6 +1005,27 @@ class TempMailService:
             return imported
         finally:
             self._remote_sync_lock.release()
+
+    def sync_cleanup_protection(self) -> bool:
+        """把星标的 CF 临时邮箱整表同步为 Worker 清理保护名单；名单未变化时不发请求。"""
+        try:
+            provider_name = settings_repo.CLOUDFLARE_TEMP_MAIL_PROVIDER
+            addresses = tuple(temp_emails_repo.list_starred_temp_email_addresses(provider_name))
+            if addresses == self._cleanup_protection_synced:
+                return False
+            saver = getattr(self._get_provider(provider_name=provider_name), "save_cleanup_protected_addresses", None)
+            if not callable(saver) or not saver(list(addresses)):
+                return False
+        except Exception as exc:
+            signature = f"{getattr(exc, 'code', type(exc).__name__)}:{exc}"
+            if signature != self._cleanup_protection_last_error:
+                self._cleanup_protection_last_error = signature
+                logger.warning("[temp_mail] cleanup protection sync failed err=%s", signature)
+            return False
+        self._cleanup_protection_synced = addresses
+        self._cleanup_protection_last_error = ""
+        logger.info("[temp_mail] cleanup protection synced count=%s", len(addresses))
+        return True
 
     def _ensure_provider_credentials(
         self,

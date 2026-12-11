@@ -773,6 +773,21 @@ class CloudflareTempMailProvider(TempMailProviderBase):
         next_cursor = max([after_id] + [_safe_int(item.get("id")) for item in rows])
         return {"results": rows, "next_cursor": next_cursor, "supported": False}
 
+    def save_cleanup_protected_addresses(self, addresses: list[str]) -> bool:
+        """整表覆盖 Worker 清理保护名单；未配置 Worker 时返回 False。"""
+        if not self._base_url() or not self._admin_key():
+            return False
+        resp = self._read_request(
+            "POST",
+            "/admin/cleanup_protected_addresses",
+            operation="清理保护名单同步",
+            headers=self._admin_headers(),
+            json={"addresses": addresses},
+        )
+        if not resp.ok:
+            self._raise_http_error(resp, operation="清理保护名单同步")
+        return True
+
     def _raise_http_error(self, resp: requests.Response, *, operation: str) -> None:
         code = _map_cf_http_error(resp.status_code, resp.text)
         raise CloudflareTempMailProviderError(

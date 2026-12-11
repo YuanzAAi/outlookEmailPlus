@@ -294,6 +294,17 @@ def update_temp_email_organization(
     return True
 
 
+def list_starred_temp_email_addresses(provider_name: str) -> List[str]:
+    """返回指定 provider 下已星标的临时邮箱地址（小写、去重、排序）。"""
+    rows = get_db().execute("SELECT email, source, meta_json FROM temp_emails WHERE starred = 1").fetchall()
+    addresses = {
+        str(row["email"] or "").strip().lower()
+        for row in rows
+        if deserialize_temp_email_meta(row["meta_json"], source=row["source"]).get("provider_name") == provider_name
+    }
+    return sorted(address for address in addresses if "@" in address)
+
+
 def get_visible_temp_email_counts_by_group() -> Dict[int, int]:
     db = get_db()
     rows = db.execute("""
