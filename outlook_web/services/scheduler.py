@@ -293,22 +293,22 @@ def _configure_pool_maintenance_jobs(scheduler) -> None:
 
 
 def _configure_audit_cleanup_job(scheduler) -> None:
-    from outlook_web.audit import cleanup_external_api_audit_logs
+    from outlook_web.audit import cleanup_audit_logs
 
     def _cleanup_task():
         try:
-            deleted = cleanup_external_api_audit_logs()
+            deleted = cleanup_audit_logs()
             if deleted:
-                print(f"[audit] Removed {deleted} external API logs older than 30 days")
+                print(f"[audit] Removed {deleted} expired audit logs")
         except Exception as exc:
-            print(f"[audit] External API log cleanup failed: {exc}")
+            print(f"[audit] Audit log cleanup failed: {exc}")
 
     scheduler.add_job(
         func=_cleanup_task,
         trigger="interval",
-        days=1,
-        id="external_api_audit_cleanup",
-        name="External API audit log cleanup",
+        hours=6,
+        id="audit_log_cleanup",
+        name="Audit log cleanup",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

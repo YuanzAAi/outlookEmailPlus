@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List, Optional
 
 from flask import g
@@ -37,30 +38,44 @@ def log_audit(action: str, resource_type: str, resource_id: str = None, details:
         pass
 
 
-def cleanup_external_api_audit_logs() -> int:
+# 外部 API 访问明细量大且另有每日用量汇总，只短期保留；手动操作日志量小，保留更久便于追溯。
+EXTERNAL_API_AUDIT_RETENTION_DAYS = 3
+OPERATION_AUDIT_RETENTION_DAYS = 90
+_AUDIT_CLEANUP_BATCH_SIZE = 500
+_AUDIT_CLEANUP_BATCH_PAUSE_SECONDS = 0.05
+
+
+def cleanup_audit_logs() -> int:
+    """按保留期限清理审计日志，返回删除条数。"""
     db = create_sqlite_connection()
     deleted = 0
-    batch_size = 5000
+    rules = (
+        ("resource_type = 'external_api'", EXTERNAL_API_AUDIT_RETENTION_DAYS),
+        ("COALESCE(resource_type, '') != 'external_api'", OPERATION_AUDIT_RETENTION_DAYS),
+    )
     try:
-        cutoff = db.execute("SELECT datetime('now', '-30 days')").fetchone()[0]
-        # 分批提交，避免历史日志清理长时间占用写锁。
-        while True:
-            cursor = db.execute(
-                """
-                DELETE FROM audit_logs
-                WHERE id IN (
-                    SELECT id FROM audit_logs
-                    WHERE resource_type = 'external_api' AND created_at < ?
-                    ORDER BY created_at, id
-                    LIMIT ?
+        for condition, retention_days in rules:
+            cutoff = db.execute("SELECT datetime('now', ?)", (f"-{retention_days} days",)).fetchone()[0]
+            # 小批提交并短暂让出写锁，避免清理影响在线请求。
+            while True:
+                cursor = db.execute(
+                    f"""
+                    DELETE FROM audit_logs
+                    WHERE id IN (
+                        SELECT id FROM audit_logs
+                        WHERE {condition} AND created_at < ?
+                        ORDER BY created_at, id
+                        LIMIT ?
+                    )
+                    """,
+                    (cutoff, _AUDIT_CLEANUP_BATCH_SIZE),
                 )
-                """,
-                (cutoff, batch_size),
-            )
-            db.commit()
-            deleted += cursor.rowcount
-            if cursor.rowcount < batch_size:
-                return deleted
+                db.commit()
+                deleted += cursor.rowcount
+                if cursor.rowcount < _AUDIT_CLEANUP_BATCH_SIZE:
+                    break
+                time.sleep(_AUDIT_CLEANUP_BATCH_PAUSE_SECONDS)
+        return deleted
     finally:
         db.close()
 
