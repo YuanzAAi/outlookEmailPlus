@@ -331,6 +331,85 @@ class TempEmailsApiRegressionTests(unittest.TestCase):
         self.assertEqual(stored["group_id"], group_id)
         self.assertEqual([tag["id"] for tag in stored["tags"]], [tag_id])
 
+    def test_unstar_keeps_cleanup_protection_for_grace_period(self):
+        client = self.app.test_client()
+        self._login(client)
+        email_addr = f"grace_{uuid.uuid4().hex}@temp.example"
+        self._insert_temp_email(email_addr)
+
+        def execute(sql):
+            with self.app.app_context():
+                from outlook_web.db import get_db
+
+                db = get_db()
+                db.execute(sql, (email_addr,))
+                db.commit()
+
+        def state():
+            with self.app.app_context():
+                from outlook_web.db import get_db
+                from outlook_web.repositories import temp_emails as temp_emails_repo
+
+                row = (
+                    get_db()
+                    .execute(
+                        """
+                        SELECT starred, cleanup_grace_until,
+                               julianday(cleanup_grace_until) - julianday('now') AS days_left
+                        FROM temp_emails WHERE email = ?
+                        """,
+                        (email_addr,),
+                    )
+                    .fetchone()
+                )
+                starred = temp_emails_repo.list_starred_temp_email_addresses("cloudflare_temp_mail")
+                protected = temp_emails_repo.list_cleanup_protected_temp_email_addresses("cloudflare_temp_mail")
+                return dict(row), email_addr in starred, email_addr in protected
+
+        def patch_starred(value):
+            resp = client.patch(f"/api/temp-emails/{email_addr}/organization", json={"starred": value})
+            self.assertEqual(resp.status_code, 200)
+
+        # 0 -> 0：从未星标的邮箱取消星标不赠送宽限期
+        patch_starred(False)
+        row, starred, protected = state()
+        self.assertIsNone(row["cleanup_grace_until"])
+        self.assertFalse(starred)
+        self.assertFalse(protected)
+
+        # 0 -> 1：星标期间受保护
+        patch_starred(True)
+        row, starred, protected = state()
+        self.assertEqual(row["starred"], 1)
+        self.assertIsNone(row["cleanup_grace_until"])
+        self.assertTrue(starred)
+        self.assertTrue(protected)
+
+        # 1 -> 0：开始 365 天宽限期，移出星标列表但仍受保护
+        patch_starred(False)
+        row, starred, protected = state()
+        self.assertEqual(row["starred"], 0)
+        self.assertAlmostEqual(row["days_left"], 365, delta=0.01)
+        self.assertFalse(starred)
+        self.assertTrue(protected)
+
+        # 0 -> 0：重复取消不延长宽限期
+        execute("UPDATE temp_emails SET cleanup_grace_until = datetime('now', '+100 days') WHERE email = ?")
+        before = state()[0]["cleanup_grace_until"]
+        patch_starred(False)
+        self.assertEqual(state()[0]["cleanup_grace_until"], before)
+
+        # 宽限期到期后移出保护名单
+        execute("UPDATE temp_emails SET cleanup_grace_until = datetime('now', '-1 second') WHERE email = ?")
+        self.assertFalse(state()[2])
+
+        # 重新星标清空旧宽限期
+        patch_starred(True)
+        row, starred, protected = state()
+        self.assertIsNone(row["cleanup_grace_until"])
+        self.assertTrue(starred)
+        self.assertTrue(protected)
+
     def test_temp_email_organization_starred_is_optional_and_persisted(self):
         client = self.app.test_client()
         self._login(client)

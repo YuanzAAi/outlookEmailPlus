@@ -68,6 +68,7 @@ class _FakeCloudflareProvider(_FakeTempMailProvider):
         self.discover_calls = 0
         self.remote_rows = []
         self.remote_exception = None
+        self.saved_protected = []
 
     def discover_mailbox(self, email_addr):
         self.discover_calls += 1
@@ -79,6 +80,10 @@ class _FakeCloudflareProvider(_FakeTempMailProvider):
         rows = [row for row in self.remote_rows if int(row.get("id") or 0) > int(after_id or 0)][:limit]
         next_cursor = max([int(after_id or 0)] + [int(row.get("id") or 0) for row in rows])
         return {"results": rows, "next_cursor": next_cursor, "supported": True}
+
+    def save_cleanup_protected_addresses(self, addresses):
+        self.saved_protected.append(list(addresses))
+        return True
 
 
 class TempMailServiceTests(unittest.TestCase):
@@ -211,6 +216,45 @@ class TempMailServiceTests(unittest.TestCase):
                 service.sync_remote_mailboxes(force=True)
 
         warning_mock.assert_called_once()
+
+    def test_cleanup_protection_syncs_starred_and_grace_mailboxes_only_on_change(self):
+        with self.app.app_context():
+            from outlook_web.db import get_db
+            from outlook_web.services.temp_mail_service import TempMailService
+
+            db = get_db()
+            db.execute("INSERT INTO temp_emails (email, starred) VALUES ('starred@cf-mail.example.com', 1)")
+            db.execute(
+                "INSERT INTO temp_emails (email, cleanup_grace_until) "
+                "VALUES ('grace@cf-mail.example.com', datetime('now', '+1 day'))"
+            )
+            db.execute(
+                "INSERT INTO temp_emails (email, cleanup_grace_until) "
+                "VALUES ('expired@cf-mail.example.com', datetime('now', '-1 day'))"
+            )
+            db.execute("INSERT INTO temp_emails (email) VALUES ('plain@cf-mail.example.com')")
+            db.commit()
+            provider = _FakeCloudflareProvider()
+            service = TempMailService(provider=provider)
+
+            first = service.sync_cleanup_protection()
+            unchanged = service.sync_cleanup_protection()
+            db.execute(
+                "UPDATE temp_emails SET cleanup_grace_until = datetime('now', '-1 second') "
+                "WHERE email = 'grace@cf-mail.example.com'"
+            )
+            db.commit()
+            after_expiry = service.sync_cleanup_protection()
+
+        def ours(addresses):
+            return [address for address in addresses if address.endswith("@cf-mail.example.com")]
+
+        self.assertTrue(first)
+        self.assertFalse(unchanged)
+        self.assertTrue(after_expiry)
+        self.assertEqual(len(provider.saved_protected), 2)
+        self.assertEqual(ours(provider.saved_protected[0]), ["grace@cf-mail.example.com", "starred@cf-mail.example.com"])
+        self.assertEqual(ours(provider.saved_protected[1]), ["starred@cf-mail.example.com"])
 
     def test_cloudflare_inbound_push_creates_visible_mailbox_and_uses_local_message(self):
         with self.app.app_context():

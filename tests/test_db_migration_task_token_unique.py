@@ -53,6 +53,25 @@ class DbMigrationTaskTokenUniqueTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_init_db_adds_cleanup_grace_column_for_new_and_legacy_db(self):
+        from outlook_web.db import init_db
+
+        with tempfile.TemporaryDirectory(prefix="outlookEmail-migration-") as tmp:
+            legacy_path = Path(tmp) / "legacy.db"
+            fresh_path = Path(tmp) / "fresh.db"
+            self._seed_legacy_db(legacy_path, duplicate_token=False)
+            init_db(database_path=str(legacy_path))
+            init_db(database_path=str(fresh_path))
+
+            for db_path in (legacy_path, fresh_path):
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    columns = {row[1] for row in conn.execute("PRAGMA table_info(temp_emails)")}
+                finally:
+                    conn.close()
+                self.assertIn("starred", columns)
+                self.assertIn("cleanup_grace_until", columns)
+
     def test_init_db_aborts_when_duplicate_task_token_found(self):
         with tempfile.TemporaryDirectory(prefix="outlookEmail-migration-") as tmp:
             db_path = Path(tmp) / "legacy.db"

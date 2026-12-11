@@ -1007,10 +1007,10 @@ class TempMailService:
             self._remote_sync_lock.release()
 
     def sync_cleanup_protection(self) -> bool:
-        """把星标的 CF 临时邮箱整表同步为 Worker 清理保护名单；名单未变化时不发请求。"""
+        """把星标及取消星标宽限期内的 CF 临时邮箱整表同步为 Worker 清理保护名单；名单未变化时不发请求。"""
         try:
             provider_name = settings_repo.CLOUDFLARE_TEMP_MAIL_PROVIDER
-            addresses = tuple(temp_emails_repo.list_starred_temp_email_addresses(provider_name))
+            addresses = tuple(temp_emails_repo.list_cleanup_protected_temp_email_addresses(provider_name))
             if addresses == self._cleanup_protection_synced:
                 return False
             saver = getattr(self._get_provider(provider_name=provider_name), "save_cleanup_protected_addresses", None)

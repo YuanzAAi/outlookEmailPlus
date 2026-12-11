@@ -23,6 +23,8 @@ TEMP_MAIL_READ_CAPABILITY = "temp_provider"
 DEFAULT_TEMP_MAIL_SOURCE = "custom_domain_temp_mail"
 ACCOUNT_BACKED_TEMP_MAIL_SOURCE = "cloudflare_account_temp_mail"
 DEFAULT_TEMP_MAIL_PROVIDER_NAME = "cloudflare_temp_mail"
+# 取消星标后继续保留在 Worker 清理保护名单中的天数
+CLEANUP_UNSTAR_GRACE_DAYS = 365
 
 DEFAULT_PROVIDER_CAPABILITIES = {
     "create_mailbox": True,
@@ -278,8 +280,19 @@ def update_temp_email_organization(
     temp_email_id = int(row["id"])
     if group_id is not _KEEP_GROUP:
         db.execute("UPDATE temp_emails SET group_id = ? WHERE id = ?", (group_id, temp_email_id))
-    if starred is not None:
-        db.execute("UPDATE temp_emails SET starred = ? WHERE id = ?", (1 if starred else 0, temp_email_id))
+    if starred:
+        db.execute("UPDATE temp_emails SET starred = 1, cleanup_grace_until = NULL WHERE id = ?", (temp_email_id,))
+    elif starred is not None:
+        # 仅 1 -> 0 时开始宽限期；重复取消不延长。SET 右侧读取的是更新前的 starred
+        db.execute(
+            """
+            UPDATE temp_emails
+            SET cleanup_grace_until = CASE WHEN starred = 1 THEN datetime('now', ?) ELSE cleanup_grace_until END,
+                starred = 0
+            WHERE id = ?
+            """,
+            (f"+{CLEANUP_UNSTAR_GRACE_DAYS} days", temp_email_id),
+        )
     if tag_ids is not None:
         db.execute("DELETE FROM temp_email_tags WHERE temp_email_id = ?", (temp_email_id,))
         for tag_id in sorted(set(int(value) for value in tag_ids if int(value) > 0)):
@@ -294,15 +307,29 @@ def update_temp_email_organization(
     return True
 
 
-def list_starred_temp_email_addresses(provider_name: str) -> List[str]:
-    """返回指定 provider 下已星标的临时邮箱地址（小写、去重、排序）。"""
-    rows = get_db().execute("SELECT email, source, meta_json FROM temp_emails WHERE starred = 1").fetchall()
+def _provider_addresses(rows: List[Any], provider_name: str) -> List[str]:
     addresses = {
         str(row["email"] or "").strip().lower()
         for row in rows
         if deserialize_temp_email_meta(row["meta_json"], source=row["source"]).get("provider_name") == provider_name
     }
     return sorted(address for address in addresses if "@" in address)
+
+
+def list_starred_temp_email_addresses(provider_name: str) -> List[str]:
+    """返回指定 provider 下已星标的临时邮箱地址（小写、去重、排序）。"""
+    rows = get_db().execute("SELECT email, source, meta_json FROM temp_emails WHERE starred = 1").fetchall()
+    return _provider_addresses(rows, provider_name)
+
+
+def list_cleanup_protected_temp_email_addresses(provider_name: str) -> List[str]:
+    """返回星标中或取消星标宽限期未满的地址（小写、去重、排序）。"""
+    rows = get_db().execute("""
+        SELECT email, source, meta_json
+        FROM temp_emails
+        WHERE starred = 1 OR cleanup_grace_until > datetime('now')
+        """).fetchall()
+    return _provider_addresses(rows, provider_name)
 
 
 def get_visible_temp_email_counts_by_group() -> Dict[int, int]:
